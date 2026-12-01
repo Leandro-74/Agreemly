@@ -1,0 +1,42 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --all-extras
+      - run: uv run ruff check src tests scripts
+      - run: uv run mypy src
+      - run: uv run pytest
+      - run: uv run python scripts/check_privacy.py
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --all-extras
+      - run: uv run python scripts/prepare_models.py
+      - run: uv run pyinstaller --noconfirm --clean agreemly.spec
+      - run: Copy-Item "packaging/LEIA-ME.txt" "dist/agreemly/LEIA-ME.txt"
+      - run: Compress-Archive -Path "dist/agreemly/*" -DestinationPath "dist/agreemly-windows.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agreemly-windows
+          path: dist/agreemly-windows.zip
