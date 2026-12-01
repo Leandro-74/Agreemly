@@ -30,4 +30,13 @@ async def test_tui_shows_catalog_and_document(tmp_path: Path) -> None:
         await pilot.pause()
         assert app.screen.query_one("#document-fields").row_count > 0
         assert "Nota de Liquidação" in str(app.screen.query_one("#document-title").render())
+        app.screen.query_one("#document-convenio").value = "1"
+        app.screen.query_one("#document-parcela").value = "1"
+        await pilot.pause()
+        await pilot.click("#document-save-convenio")
+        await pilot.pause()
+        document = repo.get_document(database, 1)
+        assert document["convenio_id"] == 1
+        assert document["payment_id"] is not None
+        assert repo.get_payment(database, document["payment_id"])["parcela"] == "1"
     assert result.document_count == 6

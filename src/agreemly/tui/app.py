@@ -184,7 +184,7 @@ class DocumentsPane(Vertical):
     def refresh_data(self, query: str = "") -> None:
         table = self.query_one("#documents-table", DataTable)
         table.clear(columns=True)
-        table.add_columns("ID", "Bloco", "Tipo", "Páginas", "Status")
+        table.add_columns("ID", "Bloco", "Tipo", "Páginas", "Convênio", "Status")
         documents = (
             repo.search_documents(self.app.database, query) if query.strip() else repo.list_documents(self.app.database)
         )
@@ -194,6 +194,7 @@ class DocumentsPane(Vertical):
                 str(document["block_id"]),
                 label_for(str(document["type"])),
                 f"{document['page_start']}-{document['page_end']}",
+                str(document.get("convenio_numero") or "—"),
                 str(document["status"]),
                 key=str(document["id"]),
             )
@@ -338,10 +339,21 @@ class DocumentScreen(ModalScreen[bool]):
                 f"{label_for(str(document['type']))} — bloco {document['block_id']} "
                 f"(páginas {document['page_start']}-{document['page_end']})"
             )
+        convenios = repo.list_convenios(self.app.database)
+        options = [("Sem convênio", "0")] + [
+            (f"{item['numero']} — {modality_label(str(item['modalidade']))}", str(item["id"])) for item in convenios
+        ]
+        current = str(document["convenio_id"]) if document and document.get("convenio_id") else "0"
         with Vertical(classes="modal-wide"):
             yield Label(title, id="document-title")
             yield DataTable(id="document-fields", zebra_stripes=True)
             yield Static("", id="document-meta")
+            with Horizontal(classes="actions"):
+                yield Label("Convênio:")
+                yield Select(options, value=current, id="document-convenio", allow_blank=False)
+                yield Label("Parcela:")
+                yield Input(placeholder="Ex.: 1", id="document-parcela")
+                yield Button("Salvar vínculo", id="document-save-convenio")
             with Horizontal(classes="actions"):
                 yield Button("Aprovar", id="document-approve", variant="success")
                 yield Button("Revisar", id="document-review", variant="warning")
@@ -357,6 +369,11 @@ class DocumentScreen(ModalScreen[bool]):
                 str(field["norm_value"] or field["raw_value"]),
                 f"{float(field['confidence'] or 0):.2f}",
             )
+        document = repo.get_document(self.app.database, self.document_id)
+        if document and document.get("payment_id"):
+            payment = repo.get_payment(self.app.database, int(str(document["payment_id"])))
+            if payment:
+                self.query_one("#document-parcela", Input).value = str(payment["parcela"])
         validations = repo.list_validations(self.app.database, self.document_id)
         links = repo.list_links(self.app.database, self.document_id)
         failed = [item for item in validations if not item["passed"]]
@@ -368,6 +385,26 @@ class DocumentScreen(ModalScreen[bool]):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "document-close":
             self.dismiss(False)
+        elif event.button.id == "document-save-convenio":
+            value = self.query_one("#document-convenio", Select).value
+            convenio_id = None
+            if value not in (None, Select.BLANK) and str(value) != "0":
+                convenio_id = int(str(value))
+            parcela = self.query_one("#document-parcela", Input).value.strip()
+            payment_id = None
+            if convenio_id is not None and parcela:
+                payment_id = repo.find_or_create_payment(self.app.database, convenio_id, parcela)
+            repo.assign_document(self.app.database, self.document_id, convenio_id, payment_id)
+            repo.add_audit(
+                self.app.database,
+                "document",
+                self.document_id,
+                "convenio_assigned",
+                after={"convenio_id": convenio_id, "payment_id": payment_id, "parcela": parcela},
+            )
+            self.app.notify("Convênio atualizado.")
+            self.dismiss(True)
+            self.app.refresh_all()
         elif event.button.id == "document-approve":
             repo.update_document_status(self.app.database, self.document_id, "aprovado")
             repo.add_audit(self.app.database, "document", self.document_id, "approved")
@@ -421,6 +458,8 @@ class AgreemlyApp(App[None]):
     .modal-wide { width: 95%; height: 90%; padding: 1 2; background: $surface; border: thick $primary; }
     #document-fields { height: 1fr; }
     #document-meta { height: auto; padding-top: 1; }
+    #document-convenio { width: 42; }
+    #document-parcela { width: 18; }
     """
     BINDINGS = [
         ("i", "import_block", "Importar"),

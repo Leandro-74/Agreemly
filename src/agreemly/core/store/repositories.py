@@ -105,6 +105,25 @@ def get_payment(db: Database, payment_id: int) -> dict[str, Any] | None:
         return _dict(connection.execute("SELECT * FROM payment WHERE id = ?", (payment_id,)).fetchone())
 
 
+def find_or_create_payment(db: Database, convenio_id: int, parcela: str) -> int:
+    now = utc_now()
+    with db.transaction() as connection:
+        row = connection.execute(
+            "SELECT id FROM payment WHERE convenio_id = ? AND parcela = ?",
+            (convenio_id, parcela),
+        ).fetchone()
+        if row:
+            return int(row["id"])
+        cursor = connection.execute(
+            """
+            INSERT INTO payment (convenio_id, parcela, data_prevista, valor_previsto, notes, created_at, updated_at)
+            VALUES (?, ?, NULL, NULL, '', ?, ?)
+            """,
+            (convenio_id, parcela, now, now),
+        )
+        return _lastrowid(cursor)
+
+
 def list_payments(db: Database, convenio_id: int | None = None) -> list[dict[str, Any]]:
     with db.connect() as connection:
         if convenio_id is None:
@@ -327,9 +346,10 @@ def list_documents(db: Database, block_id: int | None = None, status: str | None
     with db.connect() as connection:
         rows = connection.execute(
             f"""
-            SELECT d.*, b.original_name
+            SELECT d.*, b.original_name, c.numero AS convenio_numero
             FROM document d
             JOIN block b ON b.id = d.block_id
+            LEFT JOIN convenio c ON c.id = d.convenio_id
             {where}
             ORDER BY d.block_id DESC, d.page_start, d.id
             """,
@@ -343,9 +363,10 @@ def get_document(db: Database, document_id: int) -> dict[str, Any] | None:
         return _dict(
             connection.execute(
                 """
-                SELECT d.*, b.original_name
+                SELECT d.*, b.original_name, c.numero AS convenio_numero
                 FROM document d
                 JOIN block b ON b.id = d.block_id
+                LEFT JOIN convenio c ON c.id = d.convenio_id
                 WHERE d.id = ?
                 """,
                 (document_id,),
@@ -541,11 +562,12 @@ def search_documents(db: Database, query: str, limit: int = 50) -> list[dict[str
         try:
             rows = connection.execute(
                 """
-                SELECT d.*, b.original_name,
+                SELECT d.*, b.original_name, c.numero AS convenio_numero,
                        snippet(document_fts, 1, '[', ']', '...', 20) AS snippet
                 FROM document_fts
                 JOIN document d ON d.id = document_fts.document_id
                 JOIN block b ON b.id = d.block_id
+                LEFT JOIN convenio c ON c.id = d.convenio_id
                 WHERE document_fts MATCH ?
                 ORDER BY rank
                 LIMIT ?
