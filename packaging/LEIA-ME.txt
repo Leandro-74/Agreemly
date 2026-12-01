@@ -1,0 +1,11 @@
+Agreemly - versao portatil
+
+1. Extraia o ZIP em uma pasta local, por exemplo Documentos\Agreemly.
+2. Execute agreemly.exe.
+3. Na primeira execucao, escolha uma pasta de trabalho local.
+4. Nao mova a pasta de trabalho para uma unidade de rede.
+
+A ferramenta funciona offline. Os modelos de OCR ja estao incluidos.
+Nenhum documento e enviado para a internet.
+
+Para sair da interface, use a tecla Q.
