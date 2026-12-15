@@ -3,6 +3,9 @@
 .env.*
 !.env.example
 
+# Rust
+/target/
+
 # Python
 .venv/
 __pycache__/

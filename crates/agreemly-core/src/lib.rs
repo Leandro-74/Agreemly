@@ -1,0 +1,18 @@
+//! Headless engine for Agreemly (Rust rewrite, beta branch).
+//!
+//! This crate owns the catalog, the SQLite store, the physical convenio
+//! folder filing and the scanning intake. It must not depend on terminal
+//! UI or CLI code; interfaces reach it through these services.
+
+pub mod catalog;
+pub mod error;
+pub mod filing;
+pub mod intake;
+pub mod ocr;
+pub mod paths;
+pub mod scan;
+pub mod store;
+
+pub use error::{CoreError, Result};
+pub use ocr::{FieldInput, OcrEngine, UnavailableOcr};
+pub use paths::{Paths, ScannerConfig};
