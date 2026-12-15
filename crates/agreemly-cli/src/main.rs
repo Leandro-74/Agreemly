@@ -1,0 +1,373 @@
+//! Agreemly command line (Rust rewrite, beta branch).
+//!
+//! `scan add` is the non-interactive form of the manual intake flow: the
+//! flags are the values the operator confirms/edits before saving.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use agreemly_core::FieldInput;
+use agreemly_core::catalog::{DOCUMENT_TYPES, get_type};
+use agreemly_core::filing::{ensure_convenio_tree, safe_component};
+use agreemly_core::intake::{IntakeRequest, scan_and_save};
+use agreemly_core::ocr::UnavailableOcr;
+use agreemly_core::paths::Paths;
+use agreemly_core::scan::{ScanOptions, ScanSourceChoice, StepBrotherScanner, discover_scanners};
+use agreemly_core::store::Store;
+use anyhow::{Context, bail};
+use clap::{Args, Parser, Subcommand};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "agreemly",
+    version,
+    about = "Local organizer for Brazilian public agreement documents"
+)]
+struct Cli {
+    /// Workspace directory (database, scan cache, logs).
+    #[arg(long, global = true)]
+    workspace: Option<PathBuf>,
+    /// Root under which convenio folders are created (default: Documents/Convênios).
+    #[arg(long, global = true)]
+    convenios_dir: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Check paths, database, scanner configuration and network discovery.
+    Doctor,
+    /// List the document types of the catalog.
+    Types,
+    /// Manage convenios and their folder trees.
+    Convenio(ConvenioArgs),
+    /// Scan and file a single document.
+    Scan(ScanArgs),
+}
+
+#[derive(Debug, Args)]
+struct ConvenioArgs {
+    #[command(subcommand)]
+    action: ConvenioAction,
+}
+
+#[derive(Debug, Subcommand)]
+enum ConvenioAction {
+    /// Register a convenio and create its standard folder tree.
+    Add {
+        numero: String,
+        /// Folder name inside the convenios root (default: sanitized numero).
+        #[arg(long)]
+        folder_name: Option<String>,
+        #[arg(long, default_value = "outro")]
+        modalidade: String,
+        #[arg(long, default_value = "")]
+        entidade: String,
+    },
+    /// List registered convenios.
+    List,
+}
+
+#[derive(Debug, Args)]
+struct ScanArgs {
+    #[command(subcommand)]
+    action: ScanAction,
+}
+
+#[derive(Debug, Subcommand)]
+enum ScanAction {
+    /// Scan one document (ADF or flatbed), apply confirmed fields and file it.
+    Add {
+        /// Convenio id or numero.
+        #[arg(long)]
+        convenio: String,
+        /// Catalog document type id (see `agreemly types`).
+        #[arg(long = "type")]
+        doc_type: String,
+        /// `auto`, `platen`, `adf` or `adf-duplex` (default: config).
+        #[arg(long)]
+        source: Option<String>,
+        /// Scanner base URL (default: config/env `AGREEMLY_SCANNER_URL`).
+        #[arg(long)]
+        device: Option<String>,
+        #[arg(long)]
+        dpi: Option<u32>,
+        /// `color`, `grayscale` or `black-and-white`.
+        #[arg(long)]
+        color: Option<String>,
+        /// Optional parcela label inside the convenio.
+        #[arg(long)]
+        parcela: Option<String>,
+        /// Convenience for `--field numero=...`.
+        #[arg(long)]
+        numero: Option<String>,
+        /// Confirmed field as `name=value`; repeatable (overrides OCR).
+        #[arg(long = "field")]
+        fields: Vec<String>,
+    },
+}
+
+fn parse_fields(numero: Option<&str>, raw: &[String]) -> anyhow::Result<Vec<FieldInput>> {
+    let mut fields = Vec::new();
+    if let Some(numero) = numero {
+        fields.push(FieldInput::user("numero", numero));
+    }
+    for item in raw {
+        let Some((name, value)) = item.split_once('=') else {
+            bail!("invalid --field '{item}': expected name=value");
+        };
+        let name = name.trim();
+        if name.is_empty() {
+            bail!("invalid --field '{item}': empty field name");
+        }
+        fields.push(FieldInput::user(name, value));
+    }
+    Ok(fields)
+}
+
+fn setup(cli: &Cli) -> anyhow::Result<(Paths, Store)> {
+    let mut paths = Paths::discover()?;
+    if let Some(workspace) = &cli.workspace {
+        paths.workspace = workspace.clone();
+    }
+    if let Some(convenios_dir) = &cli.convenios_dir {
+        paths.convenios_root = convenios_dir.clone();
+    }
+    paths.ensure_workspace_dirs()?;
+    let store = Store::new(&paths.db_path());
+    store.initialize()?;
+    Ok((paths, store))
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    let (paths, store) = setup(&cli)?;
+    match &cli.command {
+        Command::Doctor => doctor(&paths).await,
+        Command::Types => {
+            for doc_type in DOCUMENT_TYPES {
+                let folder = doc_type.folder_modelo.unwrap_or("<raiz do convênio>");
+                let required = if doc_type.required_fields.is_empty() {
+                    "-".to_owned()
+                } else {
+                    doc_type.required_fields.join(",")
+                };
+                println!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    doc_type.id,
+                    doc_type.label_pt,
+                    folder,
+                    required,
+                    if doc_type.beta { "beta" } else { "stable" }
+                );
+            }
+            Ok(())
+        }
+        Command::Convenio(args) => match &args.action {
+            ConvenioAction::Add {
+                numero,
+                folder_name,
+                modalidade,
+                entidade,
+            } => convenio_add(
+                &paths,
+                &store,
+                numero,
+                folder_name.as_deref(),
+                modalidade,
+                entidade,
+            ),
+            ConvenioAction::List => {
+                for convenio in store.list_convenios()? {
+                    println!(
+                        "{}\t{}\t{}\t{}",
+                        convenio.id, convenio.numero, convenio.modalidade, convenio.folder_path
+                    );
+                }
+                Ok(())
+            }
+        },
+        Command::Scan(args) => match &args.action {
+            ScanAction::Add {
+                convenio,
+                doc_type,
+                source,
+                device,
+                dpi,
+                color,
+                parcela,
+                numero,
+                fields,
+            } => {
+                scan_add(
+                    &paths,
+                    &store,
+                    convenio,
+                    doc_type,
+                    source.as_deref(),
+                    device.as_deref(),
+                    *dpi,
+                    color.as_deref(),
+                    parcela.as_deref(),
+                    numero.as_deref(),
+                    fields,
+                )
+                .await
+            }
+        },
+    }
+}
+
+async fn doctor(paths: &Paths) -> anyhow::Result<()> {
+    let scanner = paths.load_scanner_config();
+    println!("workspace: {}", paths.workspace.display());
+    println!("convenios root: {}", paths.convenios_root.display());
+    println!("database: {}", paths.db_path().display());
+    println!("ocr: unavailable (engine wiring pending on this branch)");
+    println!(
+        "scanner: device={} source={} dpi={} color={} page_size={}",
+        scanner.device_url.as_deref().unwrap_or("<not configured>"),
+        scanner.source,
+        scanner.dpi,
+        scanner.color,
+        scanner.page_size
+    );
+    println!("discovering scanners on the network (mDNS, 5s)...");
+    let found = tokio::task::spawn_blocking(|| discover_scanners(Duration::from_secs(5))).await;
+    match found {
+        Ok(Ok(scanners)) if scanners.is_empty() => println!("scanners found: none"),
+        Ok(Ok(scanners)) => {
+            for scanner in &scanners {
+                println!("scanner: {} -> {}", scanner.name, scanner.base_url());
+            }
+        }
+        Ok(Err(error)) => println!("scanner discovery failed: {error}"),
+        Err(error) => println!("scanner discovery failed: {error}"),
+    }
+    Ok(())
+}
+
+fn convenio_add(
+    paths: &Paths,
+    store: &Store,
+    numero: &str,
+    folder_name: Option<&str>,
+    modalidade: &str,
+    entidade: &str,
+) -> anyhow::Result<()> {
+    let folder_name = folder_name.map_or_else(
+        || safe_component(numero, 60),
+        |name| safe_component(name, 80),
+    );
+    let folder_path = paths.convenios_root.join(&folder_name);
+    let created = ensure_convenio_tree(&folder_path)?;
+    let id = store.upsert_convenio(
+        numero,
+        modalidade,
+        entidade,
+        &folder_name,
+        &folder_path.to_string_lossy(),
+    )?;
+    store.add_audit("convenio", id, "created", &folder_path.to_string_lossy())?;
+    println!("convenio {id} registrado");
+    println!("pasta: {}", folder_path.display());
+    println!("subpastas garantidas: {}", created.len() - 1);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn scan_add(
+    paths: &Paths,
+    store: &Store,
+    convenio_ref: &str,
+    doc_type: &str,
+    source: Option<&str>,
+    device: Option<&str>,
+    dpi: Option<u32>,
+    color: Option<&str>,
+    parcela: Option<&str>,
+    numero: Option<&str>,
+    raw_fields: &[String],
+) -> anyhow::Result<()> {
+    let doc_type_info = get_type(doc_type)
+        .with_context(|| format!("unknown --type '{doc_type}' (see `agreemly types`)"))?;
+    let convenio = match convenio_ref.parse::<i64>() {
+        Ok(id) => store.get_convenio(id)?,
+        Err(_) => store.find_convenio_by_numero(convenio_ref)?,
+    }
+    .with_context(|| format!("convenio '{convenio_ref}' not found"))?;
+
+    let config = paths.load_scanner_config();
+    let device_url = device.map(ToOwned::to_owned).or(config.device_url.clone()).context(
+        "no scanner configured: set [scanner] device_url in config.toml, AGREEMLY_SCANNER_URL, or pass --device",
+    )?;
+    let source_choice = ScanSourceChoice::parse(source.unwrap_or(&config.source))?;
+    let options = ScanOptions {
+        source: source_choice,
+        dpi: dpi.unwrap_or(config.dpi),
+        color: color.unwrap_or(&config.color).to_owned(),
+        page_size: config.page_size.clone(),
+    };
+    let user_fields = parse_fields(numero, raw_fields)?;
+    let scanner = StepBrotherScanner::new(device_url);
+    let ocr = UnavailableOcr;
+    let result = scan_and_save(
+        paths,
+        store,
+        &scanner,
+        &ocr,
+        IntakeRequest {
+            convenio_id: convenio.id,
+            parcela: parcela.map(ToOwned::to_owned),
+            doc_type: doc_type_info.id.to_owned(),
+            scan: options,
+            user_fields,
+        },
+    )
+    .await?;
+    println!("documento {} salvo", result.document_id);
+    println!("arquivo: {}", result.file_path.display());
+    println!(
+        "status: {} ({} página(s))",
+        result.status, result.page_count
+    );
+    for field in &result.fields {
+        println!("{} = {} [{}]", field.name, field.value, field.source);
+    }
+    if !result.missing_required.is_empty() {
+        eprintln!(
+            "warning: missing required fields: {}",
+            result.missing_required.join(", ")
+        );
+    }
+    if !result.invalid_fields.is_empty() {
+        eprintln!(
+            "warning: invalid fields: {}",
+            result.invalid_fields.join(", ")
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_numero_and_repeated_fields() {
+        let raw = vec!["data=05/01/2099".to_owned(), "valor=1.000,00".to_owned()];
+        let fields = parse_fields(Some("0007-1-2099"), &raw).expect("fields");
+        assert_eq!(fields.len(), 3);
+        assert_eq!(fields[0].name, "numero");
+        assert_eq!(fields[0].source, "user");
+        assert_eq!(fields[2].value, "1.000,00");
+    }
+
+    #[test]
+    fn rejects_malformed_fields() {
+        assert!(parse_fields(None, &["sem-igual".to_owned()]).is_err());
+        assert!(parse_fields(None, &["=valor".to_owned()]).is_err());
+    }
+}

@@ -1,0 +1,19 @@
+[package]
+name = "agreemly-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Agreemly command line (Rust rewrite, beta branch)."
+
+[[bin]]
+name = "agreemly"
+path = "src/main.rs"
+
+[dependencies]
+agreemly-core = { path = "../agreemly-core" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+
+[lints]
+workspace = true

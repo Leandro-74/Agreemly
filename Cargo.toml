@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/agreemly-core"]
+members = ["crates/agreemly-core", "crates/agreemly-cli"]
 
 [workspace.package]
 edition = "2024"
