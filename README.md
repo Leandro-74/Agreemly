@@ -10,6 +10,8 @@
 
 > ⚠️ Early development. Do not use the output for official accountability without human review.
 
+> **Rust rewrite in progress:** the `beta` branch contains a Rust reimplementation (core library + CLI) that links the StepBrother scanning crates directly, creates the standard convenio folder tree under `Documents/Convênios`, and files scanned documents by type with operator-confirmed fields. The Python application on `main` remains the reference build until the beta is validated. See [issue #1](https://github.com/Leandro-74/Agreemly/issues/1) and `docs/STATUS.md`.
+
 ## About
 
 Agreemly receives a single scanned PDF that represents a payment block from a public agreement. It separates the block into individual documents, classifies each document, extracts key fields and records the links between documents in a local SQLite database. The result is an organized folder tree and a searchable catalog.

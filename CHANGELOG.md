@@ -1,0 +1,16 @@
+# Changelog
+
+All notable changes to this project are documented here, following
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Rust rewrite started on the `beta` branch (issue #1): core catalog, SQLite
+  store and convenio folder filing; scanning intake linked to the
+  StepBrother eSCL crates (ADF and flatbed); `doctor`, `types`,
+  `convenio add/list` and `scan add` CLI commands; Rust CI checks
+  (fmt, clippy, test) on Linux and Windows. The Python application on
+  `main` is unchanged until the beta is validated.

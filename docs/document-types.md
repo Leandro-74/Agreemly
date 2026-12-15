@@ -40,3 +40,27 @@ Beta types are cataloged, but always sent to review. They become stable after ca
 5. Update this table and the READMEs if the public behavior changes.
 
 Links never block cataloging. Missing or ambiguous links are flagged for review.
+
+## Rust beta filing layout
+
+On the `beta` branch, the Rust core files scanned documents into the
+operator's physical convenio layout. Creating a convenio creates these
+standard subfolders inside its folder (`Documents/Convênios` by default):
+
+- Boletins de Medição
+- Comprovantes de Transferência
+- Empenhos
+- Fotos
+- Guias de INSS
+- Guias de IRRF
+- Guias de ISS
+- NFe - NFSe
+- Notas de Despesa Extra Orçamentária
+- Notas de Liquidação
+- Ordens de Compra
+
+Types without a standard subfolder are filed at the convenio root. File
+names follow `{identifier} - {document label}.pdf` (payment receipts
+additionally include an optional description field). Operator-confirmed
+fields override OCR proposals; beta types and documents with missing or
+invalid required fields are filed but flagged for review.
