@@ -21,8 +21,8 @@ Living state file. Rewrite at the end of each session; do not append logs.
 
 | System | Commit | Checks run | Result |
 | --- | --- | --- | --- |
-| Windows (this machine) | `43468cf` (beta) | `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test --workspace` (15 passed), CLI smoke: `convenio add` created the 11 standard subfolders; `scan add` without a configured device exits 1 with guidance | Pass on 2026-12-15 |
-| Linux | — | Not run locally | **Unverified** — pending the first `beta` CI run on Ubuntu |
+| Windows (this machine) | `43468cf` (beta) | `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test --workspace` (15 passed), CLI smoke: `convenio add` created the 11 standard subfolders; `scan add` without a configured device exits 1 with guidance. GitHub CI run 49583921430 also passed the Rust and Python jobs on `windows-latest` at `6a5bb76` | Pass on 2026-12-15 |
+| Linux | `6a5bb76` (beta) | GitHub CI run 49583921430: Rust job (fmt, clippy `-D warnings`, test) and Python job on `ubuntu-latest` | Pass on 2026-12-15 (GitHub; not run locally) |
 | Windows/Linux (Python `main`) | `9b55f9e` | GitHub CI run 46683722475 (ruff, mypy, pytest, privacy check; Windows portable build) | Pass on 2026-12-01 (GitHub) |
 | Python local (this machine) | — | Not run: `uv` is not installed and the system Python is 3.11 (project requires 3.12) | **Unverified locally** |
 
@@ -40,4 +40,4 @@ Living state file. Rewrite at the end of each session; do not append logs.
   scanning is verified through fake backends and unit tests only.
 - OCR extraction currently returns no proposals (`UnavailableOcr`); intake
   relies on operator-confirmed fields until the engine is wired.
-- Linux is unverified locally for the Rust workspace.
+- Linux is verified for the Rust workspace only through CI, not on a local machine.
