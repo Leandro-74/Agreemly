@@ -25,8 +25,8 @@ Living state file. Rewrite at the end of each session; do not append logs.
 
 | System | Commit | Checks run | Result |
 | --- | --- | --- | --- |
-| Windows (this machine) | `0812fba` (beta) | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` (exit 0), `cargo test --workspace` (30 passed: CLI 2, core 15, TUI 13), `agreemly --help` and `agreemly tui --help` probes. CI for these commits was pending when this row was written | Pass on 2026-12-16 (local checks; interactive terminal use unverified) |
-| Linux | `ed296c2` (beta) | GitHub CI run 49583921430: Rust job (fmt, clippy `-D warnings`, test) and Python job on `ubuntu-latest`. The TUI commits (`cbcde75`..`0812fba`) had no Linux CI result yet when this row was written | Pass for `ed296c2` on 2026-12-15 (GitHub); **pending for the TUI commits** |
+| Windows (this machine) | `0338517` (beta) | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` (exit 0), `cargo test --workspace` (30 passed: CLI 2, core 15, TUI 13), `agreemly --help` and `agreemly tui --help` probes. GitHub CI run 49782344430 also passed all 5 jobs on `windows-latest` at `0338517` | Pass on 2026-12-16 (local + GitHub CI; interactive terminal use unverified) |
+| Linux | `0338517` (beta) | GitHub CI run 49782344430: Rust job (fmt, clippy `-D warnings`, test — includes the TUI commits) and Python job on `ubuntu-latest` | Pass on 2026-12-16 (GitHub; not run locally) |
 | Windows/Linux (Python `main`) | `9b55f9e` | GitHub CI run 46683722475 (ruff, mypy, pytest, privacy check; Windows portable build) | Pass on 2026-12-01 (GitHub) |
 | Python local (this machine) | — | Not run: `uv` is not installed and the system Python is 3.11 (project requires 3.12) | **Unverified locally** |
 
