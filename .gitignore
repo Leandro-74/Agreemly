@@ -6,20 +6,9 @@
 # Rust
 /target/
 
-# Python
-.venv/
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
-.coverage
-htmlcov/
-
 # Build and packaging
 build/
 dist/
-*.egg-info/
 
 # Local workspaces, samples and generated data
 samples/
