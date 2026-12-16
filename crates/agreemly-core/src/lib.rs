@@ -6,6 +6,7 @@
 
 pub mod catalog;
 pub mod error;
+pub mod extract;
 pub mod filing;
 pub mod intake;
 pub mod ocr;
@@ -14,5 +15,5 @@ pub mod scan;
 pub mod store;
 
 pub use error::{CoreError, Result};
-pub use ocr::{FieldInput, OcrEngine, UnavailableOcr};
+pub use ocr::{FieldInput, OcrEngine, RecognizedPage, UnavailableOcr};
 pub use paths::{Paths, ScannerConfig};

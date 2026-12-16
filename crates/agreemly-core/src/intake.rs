@@ -11,6 +11,8 @@ use std::path::PathBuf;
 use chrono::Utc;
 
 use crate::catalog::get_type;
+pub use crate::extract::cnpj_is_valid;
+use crate::extract::{extract_fields, nfe_key_is_valid};
 use crate::filing::{document_dir, document_file_name, ensure_convenio_tree, unique_path};
 use crate::ocr::{FieldInput, OcrEngine};
 use crate::paths::Paths;
@@ -43,29 +45,6 @@ pub struct IntakeResult {
     pub missing_required: Vec<String>,
     pub invalid_fields: Vec<String>,
     pub page_count: usize,
-}
-
-/// Validates a CNPJ check-digit pair (fictitious-safe deterministic check).
-pub fn cnpj_is_valid(value: &str) -> bool {
-    let digits: Vec<u32> = value
-        .chars()
-        .filter(|ch| ch.is_ascii_digit())
-        .map(|ch| ch.to_digit(10).expect("digit"))
-        .collect();
-    if digits.len() != 14 || digits.iter().all(|d| *d == digits[0]) {
-        return false;
-    }
-    let check = |count: usize, start_weight: u32| -> u32 {
-        let mut sum = 0_u32;
-        let mut weight = start_weight;
-        for digit in &digits[..count] {
-            sum += digit * weight;
-            weight = if weight == 2 { 9 } else { weight - 1 };
-        }
-        let remainder = sum % 11;
-        if remainder < 2 { 0 } else { 11 - remainder }
-    };
-    check(12, 5) == digits[12] && check(13, 6) == digits[13]
 }
 
 fn merge_fields(extraction: Vec<FieldInput>, confirmed: Vec<FieldInput>) -> Vec<FieldInput> {
@@ -169,7 +148,8 @@ pub async fn prepare_scan(
     let source_path = scan_dir.join("source.pdf");
     fs::write(&source_path, &pdf_bytes)?;
 
-    let extraction = ocr.extract(&source_path, &pages).await?;
+    let recognized = ocr.recognize(&source_path, &pages).await?;
+    let extraction = extract_fields(&request.doc_type, &recognized);
     Ok(PreparedScan {
         convenio_id: request.convenio_id,
         parcela: request.parcela,
@@ -231,6 +211,11 @@ pub fn confirm_scan(
         && !cnpj_is_valid(&cnpj.value)
     {
         invalid_fields.push("cnpj".to_owned());
+    }
+    if let Some(chave) = fields.iter().find(|field| field.name == "chave_acesso")
+        && !nfe_key_is_valid(&chave.value)
+    {
+        invalid_fields.push("chave_acesso".to_owned());
     }
     let status = if doc_type.beta || !missing_required.is_empty() || !invalid_fields.is_empty() {
         STATUS_REVIEW.to_owned()
@@ -325,26 +310,18 @@ mod tests {
 
     #[async_trait]
     impl OcrEngine for FakeOcr {
-        async fn extract(
+        async fn recognize(
             &self,
             _pdf_path: &Path,
             _pages: &[ScannedPage],
-        ) -> crate::Result<Vec<FieldInput>> {
-            // Fictitious synthetic values, generated for tests only.
-            Ok(vec![
-                FieldInput {
-                    name: "numero".to_owned(),
-                    value: "9999-9-2099".to_owned(),
-                    source: "fake".to_owned(),
-                    confidence: 0.9,
-                },
-                FieldInput {
-                    name: "valor".to_owned(),
-                    value: "9.999,99".to_owned(),
-                    source: "fake".to_owned(),
-                    confidence: 0.9,
-                },
-            ])
+        ) -> crate::Result<Vec<crate::ocr::RecognizedPage>> {
+            // Fictitious synthetic page text, generated for tests only.
+            Ok(vec![crate::ocr::RecognizedPage {
+                page_number: 1,
+                text: "NOTA DE EMPENHO\n9999-9/2099\nVALOR DESTE EMPENHO:\n9.999,99\n".to_owned(),
+                confidence: 1.0,
+                source: "fake".to_owned(),
+            }])
         }
 
         fn name(&self) -> &str {
