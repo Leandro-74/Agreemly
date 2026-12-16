@@ -44,6 +44,8 @@ enum Command {
     Convenio(ConvenioArgs),
     /// Scan and file a single document.
     Scan(ScanArgs),
+    /// Open the interactive terminal interface for the intake flow.
+    Tui,
 }
 
 #[derive(Debug, Args)]
@@ -217,6 +219,11 @@ async fn main() -> anyhow::Result<()> {
                 .await
             }
         },
+        Command::Tui => {
+            // The interface owns the terminal and blocks until the operator quits.
+            tokio::task::block_in_place(|| agreemly_tui::run(paths, store))?;
+            Ok(())
+        }
     }
 }
 
