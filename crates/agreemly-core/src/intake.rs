@@ -108,22 +108,52 @@ fn assemble_pdf(pages: &[ScannedPage], dpi: u32) -> Result<Vec<u8>> {
         .map_err(|error| CoreError::PdfAssembly(error.to_string()))
 }
 
-/// Scans one document and files/catalogs it after confirmation.
+/// A scanned document waiting for operator confirmation; nothing is filed
+/// or cataloged yet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreparedScan {
+    pub convenio_id: i64,
+    pub parcela: Option<String>,
+    pub doc_type: String,
+    /// Scanned source PDF inside the workspace scan cache.
+    pub source_path: PathBuf,
+    pub page_count: usize,
+    /// OCR proposals with the request's operator values merged on top.
+    pub proposals: Vec<FieldInput>,
+    /// Identifier of the OCR engine that produced the proposals.
+    pub ocr_name: String,
+}
+
+impl PreparedScan {
+    /// Removes the cached source PDF when the operator abandons the scan.
+    ///
+    /// Only the source file and its (then empty) cache folder are removed.
+    pub fn discard(&self) -> Result<()> {
+        if self.source_path.is_file() {
+            fs::remove_file(&self.source_path)?;
+        }
+        if let Some(dir) = self.source_path.parent() {
+            let _ = fs::remove_dir(dir);
+        }
+        Ok(())
+    }
+}
+
+/// Scans one document and extracts field proposals without filing it.
 ///
-/// `user_fields` are the operator-confirmed values (the CLI flags in the
-/// MVP, the confirm/edit form in the TUI). The scanned source PDF is kept
-/// under the workspace scan cache; the filed copy goes to the convenio
-/// folder following the manual pattern.
-pub async fn scan_and_save(
+/// `request.user_fields` are merged over the OCR proposals, so values the
+/// operator typed before scanning still win. Call [`confirm_scan`] with the
+/// reviewed values to file and catalog the document.
+pub async fn prepare_scan(
     paths: &Paths,
     store: &Store,
     scanner: &dyn ScannerBackend,
     ocr: &dyn OcrEngine,
     request: IntakeRequest,
-) -> Result<IntakeResult> {
-    let doc_type = get_type(&request.doc_type)
+) -> Result<PreparedScan> {
+    get_type(&request.doc_type)
         .ok_or_else(|| CoreError::UnknownDocumentType(request.doc_type.clone()))?;
-    let convenio = store
+    store
         .get_convenio(request.convenio_id)?
         .ok_or_else(|| CoreError::ConvenioNotFound(request.convenio_id.to_string()))?;
 
@@ -140,7 +170,51 @@ pub async fn scan_and_save(
     fs::write(&source_path, &pdf_bytes)?;
 
     let extraction = ocr.extract(&source_path, &pages).await?;
-    let fields = merge_fields(extraction, request.user_fields);
+    Ok(PreparedScan {
+        convenio_id: request.convenio_id,
+        parcela: request.parcela,
+        doc_type: request.doc_type,
+        source_path,
+        page_count,
+        proposals: merge_fields(extraction, request.user_fields),
+        ocr_name: ocr.name().to_owned(),
+    })
+}
+
+/// Scans one document and files/catalogs it after confirmation.
+///
+/// `user_fields` are the operator-confirmed values (the CLI flags in the
+/// MVP, the confirm/edit form in the TUI). The scanned source PDF is kept
+/// under the workspace scan cache; the filed copy goes to the convenio
+/// folder following the manual pattern.
+pub async fn scan_and_save(
+    paths: &Paths,
+    store: &Store,
+    scanner: &dyn ScannerBackend,
+    ocr: &dyn OcrEngine,
+    request: IntakeRequest,
+) -> Result<IntakeResult> {
+    let prepared = prepare_scan(paths, store, scanner, ocr, request).await?;
+    confirm_scan(store, &prepared, Vec::new())
+}
+
+/// Files and catalogs a prepared scan with the operator's reviewed values.
+///
+/// `edits` override the prepared proposals by field name; validation and
+/// the approval status are computed on the merged result.
+pub fn confirm_scan(
+    store: &Store,
+    prepared: &PreparedScan,
+    edits: Vec<FieldInput>,
+) -> Result<IntakeResult> {
+    let doc_type = get_type(&prepared.doc_type)
+        .ok_or_else(|| CoreError::UnknownDocumentType(prepared.doc_type.clone()))?;
+    let convenio = store
+        .get_convenio(prepared.convenio_id)?
+        .ok_or_else(|| CoreError::ConvenioNotFound(prepared.convenio_id.to_string()))?;
+    let pdf_bytes = fs::read(&prepared.source_path)?;
+    let page_count = prepared.page_count;
+    let fields = merge_fields(prepared.proposals.clone(), edits);
 
     let missing_required: Vec<String> = doc_type
         .required_fields
@@ -176,7 +250,7 @@ pub async fn scan_and_save(
     fs::write(&temp, &pdf_bytes)?;
     fs::rename(&temp, &target)?;
 
-    let payment_id = match request
+    let payment_id = match prepared
         .parcela
         .as_deref()
         .map(str::trim)
@@ -204,7 +278,7 @@ pub async fn scan_and_save(
         "document",
         document_id,
         "scanned",
-        &format!("pages={page_count} ocr={}", ocr.name()),
+        &format!("pages={page_count} ocr={}", prepared.ocr_name),
     );
 
     Ok(IntakeResult {
@@ -385,6 +459,79 @@ mod tests {
         assert_eq!(result.status, STATUS_REVIEW);
         assert_eq!(result.missing_required, vec!["data".to_owned()]);
         assert!(result.file_path.is_file());
+    }
+
+    #[tokio::test]
+    async fn prepare_does_not_file_and_confirm_applies_edits() {
+        let (_dir, paths, store, convenio_id) = setup();
+        let scanner = FakeScanner {
+            pages: vec![ScannedPage {
+                bytes: minimal_jpeg(100, 140, 3),
+                content_type: "image/jpeg".to_owned(),
+            }],
+        };
+        let prepared = prepare_scan(
+            &paths,
+            &store,
+            &scanner,
+            &FakeOcr,
+            request(convenio_id, vec![FieldInput::user("data", "05/01/2099")]),
+        )
+        .await
+        .expect("prepare");
+
+        assert!(prepared.source_path.is_file());
+        assert_eq!(prepared.page_count, 1);
+        assert_eq!(prepared.ocr_name, "fake");
+        // OCR proposals plus the operator value merged on top.
+        let names: Vec<&str> = prepared.proposals.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, vec!["numero", "valor", "data"]);
+        let empenhos = paths.convenios_root.join("convenio-teste").join("Empenhos");
+        let filed_before = fs::read_dir(&empenhos).expect("dir").count();
+        assert_eq!(filed_before, 0, "nothing is filed before confirmation");
+
+        let result = confirm_scan(
+            &store,
+            &prepared,
+            vec![FieldInput::user("numero", "0007-1-2099")],
+        )
+        .expect("confirm");
+        assert_eq!(result.status, STATUS_APPROVED);
+        assert!(
+            result
+                .file_path
+                .ends_with("Empenhos/0007-1-2099 - Nota de Empenho.pdf")
+        );
+        let numero = result
+            .fields
+            .iter()
+            .find(|f| f.name == "numero")
+            .expect("numero");
+        assert_eq!(numero.source, "user");
+    }
+
+    #[tokio::test]
+    async fn discard_removes_cached_scan() {
+        let (_dir, paths, store, convenio_id) = setup();
+        let scanner = FakeScanner {
+            pages: vec![ScannedPage {
+                bytes: minimal_jpeg(100, 140, 1),
+                content_type: "image/jpeg".to_owned(),
+            }],
+        };
+        let prepared = prepare_scan(
+            &paths,
+            &store,
+            &scanner,
+            &FakeOcr,
+            request(convenio_id, vec![]),
+        )
+        .await
+        .expect("prepare");
+        let cache_dir = prepared.source_path.parent().expect("dir").to_path_buf();
+        prepared.discard().expect("discard");
+        assert!(!prepared.source_path.exists());
+        assert!(!cache_dir.exists());
     }
 
     #[test]
