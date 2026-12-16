@@ -63,4 +63,7 @@ Types without a standard subfolder are filed at the convenio root. File
 names follow `{identifier} - {document label}.pdf` (payment receipts
 additionally include an optional description field). Operator-confirmed
 fields override OCR proposals; beta types and documents with missing or
-invalid required fields are filed but flagged for review.
+invalid required fields are filed but flagged for review. The terminal
+interface (`agreemly tui`) exposes the same flow interactively, with a
+review step in which the operator confirms or edits the proposed fields
+before saving.

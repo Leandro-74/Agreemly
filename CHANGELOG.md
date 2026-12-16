@@ -14,3 +14,10 @@ All notable changes to this project are documented here, following
   `convenio add/list` and `scan add` CLI commands; Rust CI checks
   (fmt, clippy, test) on Linux and Windows. The Python application on
   `main` is unchanged until the beta is validated.
+- Ratatui terminal interface (`agreemly tui`, also shipped as the
+  `agreemly-tui` binary): convenio selection/creation, per-type document
+  form, background scanning via the StepBrother crates, a review step
+  where the operator confirms or edits proposed fields before filing,
+  and a result screen with `aprovado`/`revisar` status. Core intake is
+  split into `prepare_scan`/`confirm_scan` phases behind the existing
+  `scan_and_save` wrapper.

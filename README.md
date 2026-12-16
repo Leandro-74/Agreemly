@@ -10,7 +10,7 @@
 
 > ⚠️ Early development. Do not use the output for official accountability without human review.
 
-> **Rust rewrite in progress:** the `beta` branch contains a Rust reimplementation (core library + CLI) that links the StepBrother scanning crates directly, creates the standard convenio folder tree under `Documents/Convênios`, and files scanned documents by type with operator-confirmed fields. The Python application on `main` remains the reference build until the beta is validated. See [issue #1](https://github.com/Leandro-74/Agreemly/issues/1) and `docs/STATUS.md`.
+> **Rust rewrite in progress:** the `beta` branch contains a Rust reimplementation (core library + CLI) that links the StepBrother scanning crates directly, creates the standard convenio folder tree under `Documents/Convênios`, and files scanned documents by type with operator-confirmed fields. Its ratatui interface (`agreemly tui`) runs the same intake flow interactively, with a review step where the operator confirms or edits the proposed fields before saving. The Python application on `main` remains the reference build until the beta is validated. See [issue #1](https://github.com/Leandro-74/Agreemly/issues/1) and `docs/STATUS.md`.
 
 ## About
 

@@ -10,7 +10,7 @@
 
 > ⚠️ Em desenvolvimento. Não use a saída para prestação de contas oficial sem revisão humana.
 
-> **Reescrita em Rust em andamento:** a branch `beta` contém uma reimplementação em Rust (biblioteca core + CLI) que usa diretamente as crates de escaneamento do StepBrother, cria a árvore padrão de pastas do convênio em `Documentos/Convênios` e arquiva documentos escaneados por tipo com os dados confirmados pelo usuário. O aplicativo Python na `main` continua sendo a referência até a beta ser validada. Veja a [issue #1](https://github.com/Leandro-74/Agreemly/issues/1) e `docs/STATUS.md`.
+> **Reescrita em Rust em andamento:** a branch `beta` contém uma reimplementação em Rust (biblioteca core + CLI) que usa diretamente as crates de escaneamento do StepBrother, cria a árvore padrão de pastas do convênio em `Documentos/Convênios` e arquiva documentos escaneados por tipo com os dados confirmados pelo usuário. A interface ratatui (`agreemly tui`) executa o mesmo fluxo de entrada de forma interativa, com uma etapa de revisão em que o usuário confirma ou edita os valores propostos antes de salvar. O aplicativo Python na `main` continua sendo a referência até a beta ser validada. Veja a [issue #1](https://github.com/Leandro-74/Agreemly/issues/1) e `docs/STATUS.md`.
 
 ## Sobre
 
