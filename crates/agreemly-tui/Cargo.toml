@@ -1,0 +1,22 @@
+[package]
+name = "agreemly-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Agreemly terminal interface for the manual intake flow (Rust rewrite, beta branch)."
+
+[[bin]]
+name = "agreemly-tui"
+path = "src/main.rs"
+
+[dependencies]
+agreemly-core = { path = "../agreemly-core" }
+crossterm = "0.28"
+ratatui = "0.29"
+tokio = { version = "1", features = ["rt"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
