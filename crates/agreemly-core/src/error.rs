@@ -21,6 +21,8 @@ pub enum CoreError {
     UnsupportedPageFormat(String),
     #[error("failed to assemble the scanned PDF: {0}")]
     PdfAssembly(String),
+    #[error("pdf text extraction failed: {0}")]
+    PdfText(String),
     #[error("invalid field {name}: {reason}")]
     InvalidField { name: String, reason: String },
 }

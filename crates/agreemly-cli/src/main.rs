@@ -7,9 +7,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use agreemly_core::FieldInput;
+use agreemly_core::TextLayerOcr;
 use agreemly_core::catalog::{DOCUMENT_TYPES, get_type};
 use agreemly_core::filing::{ensure_convenio_tree, safe_component};
-use agreemly_core::intake::{IntakeRequest, scan_and_save};
+use agreemly_core::intake::{IntakeRequest, PdfIntakeRequest, save_pdf_document, scan_and_save};
 use agreemly_core::ocr::UnavailableOcr;
 use agreemly_core::paths::Paths;
 use agreemly_core::scan::{ScanOptions, ScanSourceChoice, StepBrotherScanner, discover_scanners};
@@ -79,7 +80,7 @@ struct ScanArgs {
 
 #[derive(Debug, Subcommand)]
 enum ScanAction {
-    /// Scan one document (ADF or flatbed), apply confirmed fields and file it.
+    /// Scan one document (ADF or flatbed) or ingest a PDF file (`--pdf`), apply confirmed fields and file it.
     Add {
         /// Convenio id or numero.
         #[arg(long)]
@@ -93,6 +94,10 @@ enum ScanAction {
         /// Scanner base URL (default: config/env `AGREEMLY_SCANNER_URL`).
         #[arg(long)]
         device: Option<String>,
+        /// Ingest an existing PDF file instead of scanning; field
+        /// proposals come from its text layer.
+        #[arg(long)]
+        pdf: Option<PathBuf>,
         #[arg(long)]
         dpi: Option<u32>,
         /// `color`, `grayscale` or `black-and-white`.
@@ -197,6 +202,7 @@ async fn main() -> anyhow::Result<()> {
                 doc_type,
                 source,
                 device,
+                pdf,
                 dpi,
                 color,
                 parcela,
@@ -210,6 +216,7 @@ async fn main() -> anyhow::Result<()> {
                     doc_type,
                     source.as_deref(),
                     device.as_deref(),
+                    pdf.as_deref(),
                     *dpi,
                     color.as_deref(),
                     parcela.as_deref(),
@@ -232,7 +239,7 @@ async fn doctor(paths: &Paths) -> anyhow::Result<()> {
     println!("workspace: {}", paths.workspace.display());
     println!("convenios root: {}", paths.convenios_root.display());
     println!("database: {}", paths.db_path().display());
-    println!("ocr: unavailable (engine wiring pending on this branch)");
+    println!("ocr: pdf text-layer (scanned-page OCR engine wiring pending on this branch)");
     println!(
         "scanner: device={} source={} dpi={} color={} page_size={}",
         scanner.device_url.as_deref().unwrap_or("<not configured>"),
@@ -292,6 +299,7 @@ async fn scan_add(
     doc_type: &str,
     source: Option<&str>,
     device: Option<&str>,
+    pdf_path: Option<&std::path::Path>,
     dpi: Option<u32>,
     color: Option<&str>,
     parcela: Option<&str>,
@@ -306,34 +314,49 @@ async fn scan_add(
     }
     .with_context(|| format!("convenio '{convenio_ref}' not found"))?;
 
-    let config = paths.load_scanner_config();
-    let device_url = device.map(ToOwned::to_owned).or(config.device_url.clone()).context(
-        "no scanner configured: set [scanner] device_url in config.toml, AGREEMLY_SCANNER_URL, or pass --device",
-    )?;
-    let source_choice = ScanSourceChoice::parse(source.unwrap_or(&config.source))?;
-    let options = ScanOptions {
-        source: source_choice,
-        dpi: dpi.unwrap_or(config.dpi),
-        color: color.unwrap_or(&config.color).to_owned(),
-        page_size: config.page_size.clone(),
-    };
     let user_fields = parse_fields(numero, raw_fields)?;
-    let scanner = StepBrotherScanner::new(device_url);
-    let ocr = UnavailableOcr;
-    let result = scan_and_save(
-        paths,
-        store,
-        &scanner,
-        &ocr,
-        IntakeRequest {
-            convenio_id: convenio.id,
-            parcela: parcela.map(ToOwned::to_owned),
-            doc_type: doc_type_info.id.to_owned(),
-            scan: options,
-            user_fields,
-        },
-    )
-    .await?;
+    let result = if let Some(pdf_path) = pdf_path {
+        save_pdf_document(
+            paths,
+            store,
+            &TextLayerOcr,
+            PdfIntakeRequest {
+                convenio_id: convenio.id,
+                parcela: parcela.map(ToOwned::to_owned),
+                doc_type: doc_type_info.id.to_owned(),
+                pdf_path: pdf_path.to_path_buf(),
+                user_fields,
+            },
+        )
+        .await?
+    } else {
+        let config = paths.load_scanner_config();
+        let device_url = device.map(ToOwned::to_owned).or(config.device_url.clone()).context(
+            "no scanner configured: set [scanner] device_url in config.toml, AGREEMLY_SCANNER_URL, or pass --device (or pass --pdf to ingest a PDF file)",
+        )?;
+        let source_choice = ScanSourceChoice::parse(source.unwrap_or(&config.source))?;
+        let options = ScanOptions {
+            source: source_choice,
+            dpi: dpi.unwrap_or(config.dpi),
+            color: color.unwrap_or(&config.color).to_owned(),
+            page_size: config.page_size.clone(),
+        };
+        let scanner = StepBrotherScanner::new(device_url);
+        scan_and_save(
+            paths,
+            store,
+            &scanner,
+            &UnavailableOcr,
+            IntakeRequest {
+                convenio_id: convenio.id,
+                parcela: parcela.map(ToOwned::to_owned),
+                doc_type: doc_type_info.id.to_owned(),
+                scan: options,
+                user_fields,
+            },
+        )
+        .await?
+    };
     println!("documento {} salvo", result.document_id);
     println!("arquivo: {}", result.file_path.display());
     println!(

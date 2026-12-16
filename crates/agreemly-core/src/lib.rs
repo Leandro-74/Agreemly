@@ -15,5 +15,5 @@ pub mod scan;
 pub mod store;
 
 pub use error::{CoreError, Result};
-pub use ocr::{FieldInput, OcrEngine, RecognizedPage, UnavailableOcr};
+pub use ocr::{FieldInput, OcrEngine, RecognizedPage, TextLayerOcr, UnavailableOcr};
 pub use paths::{Paths, ScannerConfig};

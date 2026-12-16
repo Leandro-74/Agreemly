@@ -18,8 +18,9 @@ Core modules:
 - `filing.rs` — convenio folder-tree scaffold and operator file naming.
 - `paths.rs` — workspace and convenios roots, scanner configuration.
 - `scan.rs` — `ScannerBackend` trait and the StepBrother-backed production backend.
-- `ocr.rs` — `OcrEngine` trait, field provenance (`FieldInput`) and the placeholder engine pending ONNX wiring.
-- `intake.rs` — `prepare_scan`/`confirm_scan` flow, validation and approval status.
+- `ocr.rs` — `OcrEngine` trait (recognized text per page), field provenance (`FieldInput`), the PDF text-layer engine and the placeholder engine pending ONNX wiring.
+- `extract.rs` — field extraction from recognized text: BRL/date/CNPJ/NFe-key parsers and per-type extractors ported from the Python pipeline.
+- `intake.rs` — `prepare_scan`/`prepare_pdf`/`confirm_scan` flow, validation and approval status.
 
 ## Scanning
 
@@ -29,7 +30,7 @@ Scanning is provided by the sister project StepBrother, consumed as Git dependen
 
 1. **Convenio**: registration creates the standard folder tree under the convenios root (`Documents/Convênios` by default).
 2. **Form**: the operator picks the document type (catalog-driven fields), scan source and optional parcela, and may pre-fill field values.
-3. **Prepare**: `prepare_scan` validates settings, scans, assembles the PDF into the workspace scan cache and merges OCR proposals under the operator values. Nothing is filed yet.
+3. **Prepare**: `prepare_scan` validates settings, scans, assembles the PDF into the workspace scan cache and merges text proposals under the operator values. The same flow exists for an existing PDF file (`prepare_pdf`, CLI `scan add --pdf`): the file is copied into the scan cache (the original is never modified) and proposals come from its text layer. Nothing is filed yet.
 4. **Review**: the operator confirms or edits the proposed fields (terminal interface review step, or CLI flags). Discarding deletes the cached scan.
 5. **Confirm**: `confirm_scan` re-validates, computes the status (`aprovado`, or `revisar` for beta types and missing/invalid fields), writes the filed PDF atomically into the type subfolder (or convenio root) using the operator naming pattern, and stores the document, fields and audit entry.
 
@@ -45,18 +46,18 @@ SQLite is the source of truth. Schema v1 tables:
 - `field` (name, value, source, confidence)
 - `audit`
 
-Every field stores its value, source (`user`, `ocr`, ...) and confidence; page/bounding-box provenance will be added when the OCR engine is wired. The scanned source PDF is kept immutable in the workspace scan cache. Filed PDFs in the convenio tree are the operator deliverable.
+Every field stores its value, source (`user`, `text-layer`, ...) and confidence; page/bounding-box provenance will be added when the OCR engine is wired. The source PDF is kept immutable in the workspace scan cache. Filed PDFs in the convenio tree are the operator deliverable.
 
 ## Precision policy
 
-- Operator values always override OCR proposals; nothing critical is silently guessed.
-- `aprovado` requires a stable catalog type, all required fields and passed validations (e.g. CNPJ check digits).
+- Operator values always override text-layer/OCR proposals; nothing critical is silently guessed.
+- `aprovado` requires a stable catalog type, all required fields and passed validations (e.g. CNPJ and NFe access-key check digits).
 - Beta types, missing fields and failed validations are filed but flagged `revisar`.
 - A wrong critical value that was auto-approved is a release-blocking bug.
 
 ## OCR
 
-The engine sits behind the `OcrEngine` trait in `core`; the ONNX PP-OCR wiring is pending (issue #1), so proposals currently come from operator input only. When wired, models will be local files from the workspace/build, never downloaded at runtime and never committed.
+Recognition sits behind the `OcrEngine` trait in `core`: an engine returns recognized text per page and `extract.rs` proposes fields from it. The text-layer engine reads embedded PDF text (pages with at least 40 non-whitespace characters, confidence 1.0, source `text-layer`); scanned pages currently recognize to nothing. The ONNX PP-OCR wiring is pending (issue #2 follow-up): when wired, models will be local files from the workspace/build, never downloaded at runtime and never committed.
 
 ## Privacy boundary
 

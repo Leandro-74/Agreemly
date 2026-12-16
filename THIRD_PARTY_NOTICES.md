@@ -7,6 +7,7 @@ Agreemly is distributed under the MIT license. The main Rust runtime dependencie
 | StepBrother crates (`stepbrother-core`, `stepbrother-escl`, `stepbrother-api`) | MIT OR Apache-2.0 | eSCL/AirScan scanning and PDF assembly, consumed by Git tag `v0.1.1` |
 | SQLite (bundled by `rusqlite`) | Public domain | Catalog storage |
 | `rusqlite` | MIT | SQLite binding |
+| `pdf-extract` (over `lopdf`) | MIT | PDF text-layer extraction |
 | `tokio` | MIT | Async runtime |
 | `serde`, `toml`, `chrono`, `directories` | MIT OR Apache-2.0 | Configuration and data plumbing |
 | `clap` | MIT OR Apache-2.0 | Command line parsing |

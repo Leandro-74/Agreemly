@@ -10,14 +10,14 @@ use std::path::PathBuf;
 
 use chrono::Utc;
 
-use crate::catalog::get_type;
+use crate::catalog::{DocumentType, get_type};
 pub use crate::extract::cnpj_is_valid;
 use crate::extract::{extract_fields, nfe_key_is_valid};
 use crate::filing::{document_dir, document_file_name, ensure_convenio_tree, unique_path};
 use crate::ocr::{FieldInput, OcrEngine};
 use crate::paths::Paths;
 use crate::scan::{ScanOptions, ScannedPage, ScannerBackend};
-use crate::store::Store;
+use crate::store::{Convenio, Store};
 use crate::{CoreError, Result};
 
 pub const STATUS_APPROVED: &str = "aprovado";
@@ -45,6 +45,28 @@ pub struct IntakeResult {
     pub missing_required: Vec<String>,
     pub invalid_fields: Vec<String>,
     pub page_count: usize,
+}
+
+fn ensure_type_and_convenio(
+    store: &Store,
+    doc_type: &str,
+    convenio_id: i64,
+) -> Result<(&'static DocumentType, Convenio)> {
+    let doc_type =
+        get_type(doc_type).ok_or_else(|| CoreError::UnknownDocumentType(doc_type.to_owned()))?;
+    let convenio = store
+        .get_convenio(convenio_id)?
+        .ok_or_else(|| CoreError::ConvenioNotFound(convenio_id.to_string()))?;
+    Ok((doc_type, convenio))
+}
+
+fn new_cache_source_path(paths: &Paths) -> Result<PathBuf> {
+    let stamp = Utc::now().format("%Y%m%d%H%M%S").to_string();
+    let scan_dir = paths
+        .scans_dir()
+        .join(format!("{stamp}-{}", std::process::id()));
+    fs::create_dir_all(&scan_dir)?;
+    Ok(scan_dir.join("source.pdf"))
 }
 
 fn merge_fields(extraction: Vec<FieldInput>, confirmed: Vec<FieldInput>) -> Vec<FieldInput> {
@@ -130,22 +152,13 @@ pub async fn prepare_scan(
     ocr: &dyn OcrEngine,
     request: IntakeRequest,
 ) -> Result<PreparedScan> {
-    get_type(&request.doc_type)
-        .ok_or_else(|| CoreError::UnknownDocumentType(request.doc_type.clone()))?;
-    store
-        .get_convenio(request.convenio_id)?
-        .ok_or_else(|| CoreError::ConvenioNotFound(request.convenio_id.to_string()))?;
+    ensure_type_and_convenio(store, &request.doc_type, request.convenio_id)?;
 
     let pages = scanner.scan(&request.scan).await?;
     let pdf_bytes = assemble_pdf(&pages, request.scan.dpi)?;
     let page_count = pages.len();
 
-    let stamp = Utc::now().format("%Y%m%d%H%M%S").to_string();
-    let scan_dir = paths
-        .scans_dir()
-        .join(format!("{stamp}-{}", std::process::id()));
-    fs::create_dir_all(&scan_dir)?;
-    let source_path = scan_dir.join("source.pdf");
+    let source_path = new_cache_source_path(paths)?;
     fs::write(&source_path, &pdf_bytes)?;
 
     let recognized = ocr.recognize(&source_path, &pages).await?;
@@ -178,6 +191,68 @@ pub async fn scan_and_save(
     confirm_scan(store, &prepared, Vec::new())
 }
 
+/// One "add document from an existing PDF file" operation: the whole
+/// file is the document, and its type is chosen by the operator.
+#[derive(Debug, Clone)]
+pub struct PdfIntakeRequest {
+    pub convenio_id: i64,
+    /// Optional parcela (payment installment) label inside the convenio.
+    pub parcela: Option<String>,
+    pub doc_type: String,
+    /// Existing PDF file; it is copied into the scan cache and never
+    /// modified in place.
+    pub pdf_path: PathBuf,
+    /// Values confirmed/edited by the operator; they override extracted
+    /// proposals.
+    pub user_fields: Vec<FieldInput>,
+}
+
+/// Copies an existing PDF into the scan cache and extracts field
+/// proposals from it without filing anything.
+///
+/// `request.user_fields` are merged over the proposals, so values the
+/// operator supplied up front still win. Call [`confirm_scan`] with the
+/// reviewed values to file and catalog the document.
+pub async fn prepare_pdf(
+    paths: &Paths,
+    store: &Store,
+    ocr: &dyn OcrEngine,
+    request: PdfIntakeRequest,
+) -> Result<PreparedScan> {
+    ensure_type_and_convenio(store, &request.doc_type, request.convenio_id)?;
+    if !request.pdf_path.is_file() {
+        return Err(CoreError::PdfText(format!(
+            "pdf file not found: {}",
+            request.pdf_path.display()
+        )));
+    }
+    let source_path = new_cache_source_path(paths)?;
+    fs::copy(&request.pdf_path, &source_path)?;
+    let recognized = ocr.recognize(&source_path, &[]).await?;
+    let extraction = extract_fields(&request.doc_type, &recognized);
+    Ok(PreparedScan {
+        convenio_id: request.convenio_id,
+        parcela: request.parcela,
+        doc_type: request.doc_type,
+        page_count: recognized.len(),
+        source_path,
+        proposals: merge_fields(extraction, request.user_fields),
+        ocr_name: ocr.name().to_owned(),
+    })
+}
+
+/// Ingests an existing PDF file and files/catalogs it after
+/// confirmation, mirroring [`scan_and_save`] for scanned documents.
+pub async fn save_pdf_document(
+    paths: &Paths,
+    store: &Store,
+    ocr: &dyn OcrEngine,
+    request: PdfIntakeRequest,
+) -> Result<IntakeResult> {
+    let prepared = prepare_pdf(paths, store, ocr, request).await?;
+    confirm_scan(store, &prepared, Vec::new())
+}
+
 /// Files and catalogs a prepared scan with the operator's reviewed values.
 ///
 /// `edits` override the prepared proposals by field name; validation and
@@ -187,11 +262,8 @@ pub fn confirm_scan(
     prepared: &PreparedScan,
     edits: Vec<FieldInput>,
 ) -> Result<IntakeResult> {
-    let doc_type = get_type(&prepared.doc_type)
-        .ok_or_else(|| CoreError::UnknownDocumentType(prepared.doc_type.clone()))?;
-    let convenio = store
-        .get_convenio(prepared.convenio_id)?
-        .ok_or_else(|| CoreError::ConvenioNotFound(prepared.convenio_id.to_string()))?;
+    let (doc_type, convenio) =
+        ensure_type_and_convenio(store, &prepared.doc_type, prepared.convenio_id)?;
     let pdf_bytes = fs::read(&prepared.source_path)?;
     let page_count = prepared.page_count;
     let fields = merge_fields(prepared.proposals.clone(), edits);
@@ -509,6 +581,86 @@ mod tests {
         prepared.discard().expect("discard");
         assert!(!prepared.source_path.exists());
         assert!(!cache_dir.exists());
+    }
+
+    #[tokio::test]
+    async fn pdf_text_layer_prepare_and_confirm_files_document() {
+        let (dir, paths, store, convenio_id) = setup();
+        // Fictitious synthetic PDF, built in-test; original stays untouched.
+        let bytes = crate::ocr::test_support::minimal_pdf(&[
+            "NOTA DE EMPENHO",
+            "100-1/2026",
+            "Data de Emissao: 05/01/2026",
+            "VALOR DESTE EMPENHO:",
+            "1.000,00",
+        ]);
+        let input = dir.path().join("input.pdf");
+        fs::write(&input, &bytes).expect("write input pdf");
+
+        let prepared = prepare_pdf(
+            &paths,
+            &store,
+            &crate::ocr::TextLayerOcr,
+            PdfIntakeRequest {
+                convenio_id,
+                parcela: None,
+                doc_type: "nota_empenho".to_owned(),
+                pdf_path: input.clone(),
+                user_fields: Vec::new(),
+            },
+        )
+        .await
+        .expect("prepare pdf");
+        assert_eq!(prepared.page_count, 1);
+        assert_eq!(prepared.ocr_name, "text-layer");
+        assert_ne!(prepared.source_path, input);
+        assert_eq!(fs::read(&input).expect("read input"), bytes);
+        let found = |name: &str| {
+            prepared
+                .proposals
+                .iter()
+                .find(|field| field.name == name)
+                .map(|field| field.value.as_str())
+        };
+        assert_eq!(found("numero"), Some("100-1/2026"));
+        assert_eq!(found("data"), Some("2026-01-05"));
+        assert_eq!(found("valor"), Some("1000.00"));
+
+        let result = confirm_scan(
+            &store,
+            &prepared,
+            vec![FieldInput::user("numero", "0007-1-2099")],
+        )
+        .expect("confirm pdf");
+        assert_eq!(result.status, STATUS_APPROVED);
+        assert!(
+            result
+                .file_path
+                .ends_with("Empenhos/0007-1-2099 - Nota de Empenho.pdf"),
+            "{}",
+            result.file_path.display()
+        );
+        assert!(result.file_path.is_file());
+    }
+
+    #[tokio::test]
+    async fn pdf_missing_file_is_an_error() {
+        let (dir, paths, store, convenio_id) = setup();
+        let error = prepare_pdf(
+            &paths,
+            &store,
+            &crate::ocr::TextLayerOcr,
+            PdfIntakeRequest {
+                convenio_id,
+                parcela: None,
+                doc_type: "nota_empenho".to_owned(),
+                pdf_path: dir.path().join("missing.pdf"),
+                user_fields: Vec::new(),
+            },
+        )
+        .await
+        .expect_err("missing pdf must fail");
+        assert!(matches!(error, CoreError::PdfText(_)), "{error:?}");
     }
 
     #[test]

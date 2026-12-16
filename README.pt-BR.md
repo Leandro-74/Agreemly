@@ -72,6 +72,13 @@ cargo run -p agreemly-cli -- scan add \
   --numero 0002-1-2099 --field data=05/01/2099 --field valor=1.000,00
 ```
 
+Um PDF digital existente pode ser incorporado sem escanear; as propostas de campos vêm então da camada de texto do PDF, e `--numero`/`--field` continuam prevalecendo sobre elas:
+
+```bash
+cargo run -p agreemly-cli -- scan add \
+  --convenio 0001/2099 --type nfe --pdf ./documento.pdf
+```
+
 ### Comandos
 
 - `agreemly doctor`: verifica caminhos, banco e configuração do scanner, e descobre scanners.
@@ -79,7 +86,7 @@ cargo run -p agreemly-cli -- scan add \
 - `agreemly types`: lista o catálogo de tipos de documento.
 - `agreemly convenio add NUMERO`: cadastra um convênio e cria sua árvore de pastas.
 - `agreemly convenio list`: lista convênios.
-- `agreemly scan add ...`: escaneia e arquiva um único documento pela linha de comando.
+- `agreemly scan add ...`: escaneia (ou incorpora com `--pdf`) e arquiva um único documento pela linha de comando.
 
 ## Estrutura do projeto
 
@@ -100,15 +107,15 @@ agreemly/
 1. O cadastro de um convênio cria sua árvore de pastas sob a raiz de convênios.
 2. As capacidades do scanner são lidas e os ajustes pedidos (origem, DPI, cor, papel, formato) são validados contra elas.
 3. As páginas são transmitidas do scanner (no ADF, até o alimentador esvaziar; no vidro, uma página) e montadas em PDF embutindo as páginas JPEG sem recodificação.
-4. O PDF-fonte digitalizado fica no cache de scans da pasta de trabalho. As propostas do OCR (motor ainda não ligado) são mescladas sob os valores do usuário.
+4. O PDF-fonte (digitalizado, ou copiado do arquivo `--pdf`; o original nunca é modificado) fica no cache de scans da pasta de trabalho. As propostas de campos vêm do texto reconhecido — a camada de texto do PDF quando presente; o OCR de páginas digitalizadas ainda não foi ligado — e são mescladas sob os valores do usuário.
 5. Na etapa de revisão, o usuário confirma ou edita os campos; nada é arquivado antes da confirmação.
-6. A validação (campos obrigatórios, dígitos verificadores do CNPJ) decide entre `aprovado` e `revisar`; tipos beta sempre vão para revisão.
+6. A validação (campos obrigatórios, dígitos verificadores do CNPJ e da chave de acesso da NFe) decide entre `aprovado` e `revisar`; tipos beta sempre vão para revisão.
 7. O PDF arquivado é gravado atomicamente (arquivo temporário + rename) na subpasta do tipo ou na raiz do convênio, com o nome no padrão do usuário, e o documento, os campos e a auditoria são gravados no SQLite.
 
 ### Limitações conhecidas
 
 - Entrada de um documento por vez. A divisão de blocos de pagamento, a classificação de páginas e os vínculos entre documentos do antigo aplicativo Python ainda não foram portados (veja a issue #1).
-- O motor de OCR em Rust ainda não foi ligado; os campos vêm da entrada do usuário confirmada na revisão.
+- O motor de OCR em Rust ainda não foi ligado; páginas digitalizadas dependem da entrada do usuário confirmada na revisão, enquanto PDFs digitais propõem campos a partir da camada de texto (`scan add --pdf`).
 - O escaneamento exige um scanner eSCL/AirScan na mesma rede local (ou uma URL de dispositivo configurada). TWAIN/WIA/SANE não são suportados.
 - Ainda não há instalador ou pacote portátil na branch beta; compile os binários com o Cargo.
 

@@ -72,6 +72,13 @@ cargo run -p agreemly-cli -- scan add \
   --numero 0002-1-2099 --field data=05/01/2099 --field valor=1.000,00
 ```
 
+An existing born-digital PDF can be ingested without scanning; field proposals then come from its text layer, and `--numero`/`--field` still override them:
+
+```bash
+cargo run -p agreemly-cli -- scan add \
+  --convenio 0001/2099 --type nfe --pdf ./documento.pdf
+```
+
 ### Commands
 
 - `agreemly doctor`: check paths, database, scanner configuration and discover scanners.
@@ -79,7 +86,7 @@ cargo run -p agreemly-cli -- scan add \
 - `agreemly types`: list the document type catalog.
 - `agreemly convenio add NUMERO`: register a convenio and create its folder tree.
 - `agreemly convenio list`: list convenios.
-- `agreemly scan add ...`: scan and file one document from the command line.
+- `agreemly scan add ...`: scan (or ingest with `--pdf`) and file one document from the command line.
 
 ## Project structure
 
@@ -100,15 +107,15 @@ agreemly/
 1. Registering a convenio creates its folder tree under the convenios root.
 2. Scanner capabilities are read and the requested settings (source, DPI, color, page size, format) are validated against them.
 3. Pages are streamed from the scanner (ADF until the feeder is empty; one page on the flatbed) and assembled into a PDF by embedding the JPEG pages without re-encoding.
-4. The scanned source PDF is kept in the workspace scan cache. OCR proposals (engine wiring pending) are merged under the operator's values.
+4. The source PDF (scanned, or copied from the `--pdf` file; the original is never modified) is kept in the workspace scan cache. Field proposals come from recognized text — the PDF text layer when present; scanned-page OCR is not wired yet — and are merged under the operator's values.
 5. In the review step the operator confirms or edits the fields; nothing is filed before confirmation.
-6. Validation (required fields, CNPJ check digits) decides between `aprovado` and `revisar`; beta types always go to review.
+6. Validation (required fields, CNPJ and NFe access-key check digits) decides between `aprovado` and `revisar`; beta types always go to review.
 7. The filed PDF is written atomically (temporary file plus rename) into the type subfolder or convenio root, named by the operator pattern, and the document, fields and audit entry are stored in SQLite.
 
 ### Known limitations
 
 - Single-document intake only. Splitting scanned payment blocks, page classification and document linking from the former Python application are not ported yet (see issue #1).
-- The Rust OCR engine is not wired yet, so fields currently come from operator input confirmed in the review step.
+- The Rust OCR engine is not wired yet, so scanned pages still rely on operator input confirmed in the review step; born-digital PDFs propose fields from their text layer (`scan add --pdf`).
 - Scanning requires an eSCL/AirScan scanner on the same LAN (or a configured device URL). TWAIN/WIA/SANE are not supported.
 - No installer or portable bundle yet on the beta branch; build the binaries with Cargo.
 

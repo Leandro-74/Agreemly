@@ -21,6 +21,13 @@ All notable changes to this project are documented here, following
   and a result screen with `aprovado`/`revisar` status. Core intake is
   split into `prepare_scan`/`confirm_scan` phases behind the existing
   `scan_and_save` wrapper.
+- PDF text-layer intake and field extraction (issue #2): recognition
+  engines now return text per page and per-type extractors ported from
+  the Python pipeline propose normalized fields (ISO dates, decimal
+  currency) from that text; `scan add --pdf` ingests an existing PDF
+  file through the same prepare/confirm flow without modifying the
+  original, and NFe access-key check digits join CNPJ validation.
+  Scanned-page OCR (PP-OCR) and block segmentation remain follow-ups.
 
 ### Removed
 
