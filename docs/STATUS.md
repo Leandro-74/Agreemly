@@ -27,8 +27,8 @@ Living state file. Rewrite at the end of each session; do not append logs.
 
 | System | Commit | Checks run | Result |
 | --- | --- | --- | --- |
-| Windows (this machine) | `490c380` (beta) | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` (exit 0), `cargo test --workspace` (30 passed: CLI 2, core 15, TUI 13), `bash scripts/check_privacy.sh` (exit 0; shell port of the Python check). Docs commit sits on top; CI for `cb755e1`..docs was pending when this row was written | Pass on 2026-12-16 (local checks; interactive terminal use unverified) |
-| Linux | `0338517` (beta) | GitHub CI run 49782344430 passed the pre-removal tree. The Rust-only CI (commits `cb755e1`..docs) had no result yet when this row was written | Pass for `0338517` on 2026-12-16 (GitHub); **pending for the removal commits** |
+| Windows (this machine) | `12ef6d5` (beta) | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` (exit 0), `cargo test --workspace` (30 passed: CLI 2, core 15, TUI 13), `bash scripts/check_privacy.sh` (exit 0; shell port of the Python check). GitHub CI run 49787247439 also passed the Rust-only jobs on `windows-latest` at `12ef6d5` | Pass on 2026-12-16 (local + GitHub CI; interactive terminal use unverified) |
+| Linux | `12ef6d5` (beta) | GitHub CI run 49787247439: Rust-only job (privacy check, fmt, clippy `-D warnings`, test) on `ubuntu-latest` — includes the Python-removal commits | Pass on 2026-12-16 (GitHub; not run locally) |
 | Python (removed on beta) | `490c380` | Removed from `beta` (app, tests, packaging, lockfile). Last verified on `main` by GitHub CI run 46683722475 (2026-12-01); never run locally on this machine (`uv` missing, system Python 3.11) | **Removed from beta** |
 
 ## Work in progress / next steps
