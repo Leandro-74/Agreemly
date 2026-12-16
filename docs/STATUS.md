@@ -19,16 +19,17 @@ Living state file. Rewrite at the end of each session; do not append logs.
   Rust CI job (fmt, clippy, test) on Ubuntu and Windows, and the ratatui
   interface (`agreemly tui`): convenio select/create, per-type document
   form, background scan, review/confirm-edit step and result screen,
-  backed by the core `prepare_scan`/`confirm_scan` split.
+  backed by the core `prepare_scan`/`confirm_scan` split. The Python
+  application, tests and packaging were removed on this branch
+  (`490c380`); `main` still holds the Python reference until the merge.
 
 ## Verification
 
 | System | Commit | Checks run | Result |
 | --- | --- | --- | --- |
-| Windows (this machine) | `0338517` (beta) | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` (exit 0), `cargo test --workspace` (30 passed: CLI 2, core 15, TUI 13), `agreemly --help` and `agreemly tui --help` probes. GitHub CI run 49782344430 also passed all 5 jobs on `windows-latest` at `0338517` | Pass on 2026-12-16 (local + GitHub CI; interactive terminal use unverified) |
-| Linux | `0338517` (beta) | GitHub CI run 49782344430: Rust job (fmt, clippy `-D warnings`, test — includes the TUI commits) and Python job on `ubuntu-latest` | Pass on 2026-12-16 (GitHub; not run locally) |
-| Windows/Linux (Python `main`) | `9b55f9e` | GitHub CI run 46683722475 (ruff, mypy, pytest, privacy check; Windows portable build) | Pass on 2026-12-01 (GitHub) |
-| Python local (this machine) | — | Not run: `uv` is not installed and the system Python is 3.11 (project requires 3.12) | **Unverified locally** |
+| Windows (this machine) | `490c380` (beta) | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` (exit 0), `cargo test --workspace` (30 passed: CLI 2, core 15, TUI 13), `bash scripts/check_privacy.sh` (exit 0; shell port of the Python check). Docs commit sits on top; CI for `cb755e1`..docs was pending when this row was written | Pass on 2026-12-16 (local checks; interactive terminal use unverified) |
+| Linux | `0338517` (beta) | GitHub CI run 49782344430 passed the pre-removal tree. The Rust-only CI (commits `cb755e1`..docs) had no result yet when this row was written | Pass for `0338517` on 2026-12-16 (GitHub); **pending for the removal commits** |
+| Python (removed on beta) | `490c380` | Removed from `beta` (app, tests, packaging, lockfile). Last verified on `main` by GitHub CI run 46683722475 (2026-12-01); never run locally on this machine (`uv` missing, system Python 3.11) | **Removed from beta** |
 
 ## Work in progress / next steps
 
@@ -42,6 +43,8 @@ Living state file. Rewrite at the end of each session; do not append logs.
 
 - No physical scanner was exercised in the session that wrote this file;
   scanning is verified through fake backends and unit tests only.
+- Python removal is beta-only until the merge; `main` still ships the
+  Python application and its CI.
 - OCR extraction currently returns no proposals (`UnavailableOcr`); intake
   relies on operator-confirmed fields until the engine is wired.
 - Linux is verified for the Rust workspace only through CI, not on a local machine.

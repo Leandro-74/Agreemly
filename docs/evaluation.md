@@ -8,6 +8,8 @@ The review interface is also the labeling tool. When a user accepts or corrects 
 
 Real evaluation data stays local and is never committed.
 
+Note: block-level metrics (page type, segmentation, links) describe the former Python pipeline and apply again once block ingestion is ported to Rust (issue #1). The current Rust intake covers single documents with operator confirmation in the review step.
+
 ## Metrics
 
 - **Page type accuracy**: correct document type per page.

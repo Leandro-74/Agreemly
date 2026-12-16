@@ -1,6 +1,6 @@
 # Document types
 
-The catalog is defined in `src/agreemly/core/catalog/types.py`. Every type has a stable English id, a Portuguese label, an output folder, page signatures, required fields and identifier schemes.
+The catalog is defined in `crates/agreemly-core/src/catalog.rs`. Every type has a stable English id, Portuguese labels (display and file name), the standard convenio subfolder it is filed under (or the convenio root), required fields and an identifier field.
 
 | Id | Label | Output folder | Required fields | Status |
 | --- | --- | --- | --- | --- |
@@ -33,11 +33,12 @@ Beta types are cataloged, but always sent to review. They become stable after ca
 
 ## Adding a type
 
-1. Add a `DocumentType` entry with a stable id, Portuguese label, folder and signatures.
-2. Add an extractor in `core/extract/` if the generic extractor is not enough.
-3. Add validations and identifiers.
-4. Add synthetic tests.
+1. Add a `DocumentType` entry in `catalog.rs` with a stable id, Portuguese labels, standard subfolder (or convenio root), required fields and identifier field.
+2. Check the fields flow through `intake.rs` (the operator form is catalog-driven; OCR extraction joins later behind the `OcrEngine` trait).
+3. Add validation in `intake.rs` and identifier handling when the document carries values or identifiers.
+4. Add synthetic tests in the core/TUI suites. Do not use a real document.
 5. Update this table and the READMEs if the public behavior changes.
+6. Mark the type `beta` until it has been calibrated on real sample blocks outside the repository.
 
 Links never block cataloging. Missing or ambiguous links are flagged for review.
 

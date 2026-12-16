@@ -1,7 +1,7 @@
 <h1 align="center">Agreemly</h1>
 
 <p align="center">
-  Ferramenta desktop local para separar, classificar, extrair e catalogar documentos de convênios públicos brasileiros.
+  Ferramenta local para criar a árvore de pastas do convênio, digitalizar, catalogar e arquivar documentos de convênios públicos brasileiros.
 </p>
 
 <p align="center">
@@ -10,108 +10,113 @@
 
 > ⚠️ Em desenvolvimento. Não use a saída para prestação de contas oficial sem revisão humana.
 
-> **Reescrita em Rust em andamento:** a branch `beta` contém uma reimplementação em Rust (biblioteca core + CLI) que usa diretamente as crates de escaneamento do StepBrother, cria a árvore padrão de pastas do convênio em `Documentos/Convênios` e arquiva documentos escaneados por tipo com os dados confirmados pelo usuário. A interface ratatui (`agreemly tui`) executa o mesmo fluxo de entrada de forma interativa, com uma etapa de revisão em que o usuário confirma ou edita os valores propostos antes de salvar. O aplicativo Python na `main` continua sendo a referência até a beta ser validada. Veja a [issue #1](https://github.com/Leandro-74/Agreemly/issues/1) e `docs/STATUS.md`.
+> **Reescrita em Rust (branch `beta`):** esta branch é uma reimplementação em Rust (biblioteca core, CLI e interface de terminal) que usa diretamente as crates de escaneamento do StepBrother, cria a árvore padrão de pastas do convênio em `Documentos/Convênios` e arquiva documentos escaneados por tipo com os dados confirmados pelo usuário. A interface ratatui (`agreemly tui`) executa o fluxo de entrada de forma interativa, com uma etapa de revisão em que o usuário confirma ou edita os valores propostos antes de salvar. O antigo aplicativo Python foi removido desta branch e permanece na `main` até a beta ser validada e mergeada. Veja a [issue #1](https://github.com/Leandro-74/Agreemly/issues/1) e `docs/STATUS.md`.
 
 ## Sobre
 
-O Agreemly recebe um PDF digitalizado único que representa um bloco de pagamento de um convênio público. Ele separa o bloco em documentos individuais, classifica cada documento, extrai os campos principais e registra os vínculos entre os documentos em um banco SQLite local. O resultado é uma árvore de pastas organizada e um catálogo pesquisável.
+O Agreemly organiza documentos de convênios públicos brasileiros na máquina local. Na branch beta em Rust, a entrada é um documento por vez: você cria um convênio (a árvore padrão de pastas é criada para você), escolhe um tipo de documento, escaneia o documento no alimentador ADF ou no vidro, confirma ou edita os valores propostos, e o software arquiva o PDF na árvore do convênio e o cataloga em um banco SQLite local com a proveniência completa dos campos.
 
-A ferramenta foi pensada para o fluxo de contabilidade municipal brasileiro, incluindo transferências especiais, emendas impositivas, convênios simplificados e transferências fundo a fundo. Tudo roda na máquina local. Nenhum documento é enviado para um servidor.
+A ferramenta foi pensada para o fluxo de contabilidade municipal brasileiro, incluindo transferências especiais, emendas impositivas, convênios simplificados e transferências fundo a fundo. Tudo roda na máquina local. Nenhum documento é enviado para um servidor; o escaneamento fala apenas com o scanner na rede local (eSCL/AirScan).
 
 ## Funcionalidades
 
-- Manter o PDF original intacto e trabalhar com uma cópia local.
-- Separar um bloco digitalizado em PDFs individuais sem recodificar as páginas.
-- Classificar páginas e agrupá-las em documentos, incluindo páginas de continuação.
-- Extrair valores, datas, números de documento, CNPJ e identificadores de processo.
-- Detectar vínculos entre notas de liquidação, empenhos, notas fiscais, relatórios de medição, notas de retenção e comprovantes.
-- Guardar o catálogo em SQLite com busca textual.
-- Revisar resultados de baixa confiança em uma interface de terminal.
-- Exportar uma árvore de pastas organizada para arquivamento e lançamento manual no portal da transparência.
-- Reaproveitar o OCR por meio de um cache local por página.
+- Criar um convênio e sua árvore padrão de pastas (11 subpastas por tipo) em `Documentos/Convênios` por padrão; a raiz é configurável.
+- Digitalizar um único documento por tipo, pelo ADF (simplex ou duplex) ou pelo vidro, por meio das crates eSCL do StepBrother usadas como biblioteca.
+- Confirmar ou editar os valores propostos antes de salvar, na interface de terminal ou por flags da CLI; os valores do usuário sempre vencem as propostas do OCR.
+- Arquivar seguindo o padrão do usuário: subpasta do tipo (ou a raiz do convênio) e nomes de arquivo `{identificador} - {rótulo do documento}.pdf`, sem colisões.
+- Catalogar tudo em SQLite (WAL, chaves estrangeiras, consultas parametrizadas) com origem/confiança dos campos e trilha de auditoria.
+- Enviar tipos beta e documentos com campos obrigatórios ausentes ou inválidos para revisão (`revisar`) em vez de aprová-los silenciosamente.
+- Funcionar 100% offline em tempo de execução. Descartar um scan apaga a cópia em cache.
 
 ## Requisitos
 
-- Python 3.12
+- Toolchain Rust estável (edition 2024) para compilar
 - Windows 10/11 ou Linux
+- Um scanner de rede eSCL/AirScan na rede local (somente ao digitalizar)
 - 4 GB de RAM ou mais
 - Sem conexão com a internet em tempo de execução
 
 ## Instalação
 
 ```bash
-git clone https://github.com/OWNER/agreemly.git
-cd agreemly
-uv sync --all-extras
-uv run agreemly doctor
+git clone https://github.com/Leandro-74/Agreemly.git
+cd Agreemly
+cargo build --release
+cargo run -p agreemly-cli -- doctor
 ```
 
-### Versão portátil para Windows
-
-Execute a compilação no Windows:
-
-```powershell
-./scripts/build_windows.ps1
-```
-
-O resultado é `dist/agreemly-windows.zip`. Extraia em uma pasta local e execute `agreemly.exe`. Não é preciso permissão de administrador. Os modelos de OCR estão incluídos e a aplicação funciona offline.
+A compilação gera os binários `agreemly` e `agreemly-tui` em `target/release/`. Copie-os para uma pasta local e execute diretamente; não é preciso permissão de administrador. Ainda não há instalador na branch beta.
 
 ## Uso
 
 ```bash
-uv run agreemly
+cargo run -p agreemly-cli -- tui
+# ou, após compilar:
+./target/release/agreemly tui
 ```
 
-A interface de terminal abre. No primeiro uso, escolha uma pasta de trabalho. A pasta guarda o banco, os PDFs originais, os arquivos de revisão e as exportações.
+A interface de terminal abre na lista de convênios. A pasta de trabalho (banco, cache de scans, logs) fica por padrão em `Documentos/Agreemly` e pode ser alterada com `--workspace` ou `AGREEMLY_WORKSPACE`. As pastas de convênios ficam por padrão em `Documentos/Convênios` (`--convenios-dir` ou `AGREEMLY_CONVENIOS_DIR`).
 
 ### Primeiro uso
 
-1. Crie ou escolha uma pasta de trabalho.
-2. Cadastre um convênio.
-3. Adicione o PDF do bloco de pagamento.
-4. Aguarde o OCR e a classificação.
-5. Revise os documentos e vínculos propostos.
-6. Exporte os documentos aprovados.
+1. Configure o scanner: defina `[scanner] device_url` no `config.toml` da pasta de trabalho, a variável `AGREEMLY_SCANNER_URL` ou a flag `--device`. O `agreemly doctor` descobre scanners pela rede (mDNS).
+2. Cadastre um convênio (tecla `n` na interface ou `agreemly convenio add NUMERO`). A árvore de pastas é criada com as subpastas padrão.
+3. Adicione um documento: escolha tipo, origem e campos, e escaneie.
+4. Revise os valores propostos, corrija o que estiver errado e confirme para salvar.
 
-### Opções
+### Equivalente pela CLI
 
-- `agreemly doctor`: verifica o ambiente, o banco e os modelos de OCR.
-- `agreemly init CAMINHO`: cria uma pasta de trabalho em `CAMINHO`.
-- `agreemly ingest ARQUIVO`: processa um bloco sem abrir a TUI.
-- `agreemly list`: lista blocos e documentos.
-- `agreemly export BLOCO`: exporta um bloco aprovado.
-- `agreemly convenio add NUMERO`: cadastra um convênio.
+```bash
+cargo run -p agreemly-cli -- scan add \
+  --convenio 0001/2099 --type nota_empenho --source adf \
+  --numero 0002-1-2099 --field data=05/01/2099 --field valor=1.000,00
+```
+
+### Comandos
+
+- `agreemly doctor`: verifica caminhos, banco e configuração do scanner, e descobre scanners.
+- `agreemly tui`: abre a interface de terminal interativa.
+- `agreemly types`: lista o catálogo de tipos de documento.
+- `agreemly convenio add NUMERO`: cadastra um convênio e cria sua árvore de pastas.
 - `agreemly convenio list`: lista convênios.
+- `agreemly scan add ...`: escaneia e arquiva um único documento pela linha de comando.
 
 ## Estrutura do projeto
 
 ```text
 agreemly/
-├── src/agreemly/      # código da aplicação
-├── tests/             # testes sintéticos, sem documentos reais
-├── docs/              # arquitetura, tipos, privacidade e avaliação
-├── profiles/          # perfis de layout sem dados reais
-├── scripts/           # manutenção e empacotamento
+├── crates/
+│   ├── agreemly-core/   # catálogo, banco, arquivamento, entrada por scan
+│   ├── agreemly-cli/    # linha de comando (clap)
+│   └── agreemly-tui/    # interface de terminal (ratatui)
+├── docs/                # arquitetura, tipos, privacidade, avaliação, status
+├── scripts/             # verificação de privacidade
 ├── README.md
 └── README.pt-BR.md
 ```
 
 ## Como funciona
 
-1. O PDF é identificado por hash e copiado para a pasta de trabalho.
-2. Cada página é verificada para camada de texto. Páginas digitalizadas passam por OCR local.
-3. O texto e as características de layout alimentam o classificador de documentos.
-4. Páginas sequenciais são agrupadas em documentos, incluindo páginas de continuação.
-5. Campos e identificadores são extraídos e validados.
-6. Um motor de vínculos compara identificadores, valores, datas e CNPJ.
-7. Resultados de baixa confiança vão para revisão.
-8. Documentos aprovados são exportados como PDFs individuais.
+1. O cadastro de um convênio cria sua árvore de pastas sob a raiz de convênios.
+2. As capacidades do scanner são lidas e os ajustes pedidos (origem, DPI, cor, papel, formato) são validados contra elas.
+3. As páginas são transmitidas do scanner (no ADF, até o alimentador esvaziar; no vidro, uma página) e montadas em PDF embutindo as páginas JPEG sem recodificação.
+4. O PDF-fonte digitalizado fica no cache de scans da pasta de trabalho. As propostas do OCR (motor ainda não ligado) são mescladas sob os valores do usuário.
+5. Na etapa de revisão, o usuário confirma ou edita os campos; nada é arquivado antes da confirmação.
+6. A validação (campos obrigatórios, dígitos verificadores do CNPJ) decide entre `aprovado` e `revisar`; tipos beta sempre vão para revisão.
+7. O PDF arquivado é gravado atomicamente (arquivo temporário + rename) na subpasta do tipo ou na raiz do convênio, com o nome no padrão do usuário, e o documento, os campos e a auditoria são gravados no SQLite.
+
+### Limitações conhecidas
+
+- Entrada de um documento por vez. A divisão de blocos de pagamento, a classificação de páginas e os vínculos entre documentos do antigo aplicativo Python ainda não foram portados (veja a issue #1).
+- O motor de OCR em Rust ainda não foi ligado; os campos vêm da entrada do usuário confirmada na revisão.
+- O escaneamento exige um scanner eSCL/AirScan na mesma rede local (ou uma URL de dispositivo configurada). TWAIN/WIA/SANE não são suportados.
+- Ainda não há instalador ou pacote portátil na branch beta; compile os binários com o Cargo.
 
 ## Privacidade
 
 Este projeto é público. Documentos reais, dados pessoais, CNPJ, valores, nomes e capturas de tela nunca devem ser commitados. As amostras ficam fora do repositório. Os testes usam dados sintéticos gerados em tempo de execução.
 
-A aplicação não envia dados pela rede. Os modelos de OCR são arquivos locais incluídos na distribuição.
+A aplicação não envia documentos pela rede; o único destino é o scanner na rede local. Os modelos de OCR, quando ligados, serão arquivos locais e nunca serão baixados em tempo de execução nem commitados.
 
 ## Documentação
 
@@ -119,17 +124,17 @@ A aplicação não envia dados pela rede. Os modelos de OCR são arquivos locais
 - [Tipos de documento](docs/document-types.md)
 - [Privacidade](docs/privacy.md)
 - [Avaliação](docs/evaluation.md)
+- [Status](docs/STATUS.md)
 
 ## Solução de problemas
 
-- **Modelo de OCR não encontrado**: rode `agreemly doctor` e siga as instruções de instalação dos modelos.
+- **Scanner não configurado ou não encontrado**: rode `agreemly doctor` para descobrir scanners na rede, ou defina a URL do dispositivo no `config.toml` da pasta de trabalho (`[scanner]`), em `AGREEMLY_SCANNER_URL` ou com `--device`.
 - **O terminal mostra caracteres quebrados**: use o Windows Terminal ou um terminal UTF-8.
-- **O PDF tem senha**: remova a senha em uma cópia local antes de importar.
 - **Pasta de trabalho em unidade de rede**: mova para um disco local. O SQLite não é confiável em compartilhamentos de rede.
 
 ## Contribuição
 
-Encontrou um problema ou tem uma ideia? Abra uma [issue](https://github.com/OWNER/agreemly/issues) ou envie um pull request. Nunca anexe documentos reais a uma issue.
+Encontrou um problema ou tem uma ideia? Abra uma [issue](https://github.com/Leandro-74/Agreemly/issues) ou envie um pull request. Nunca anexe documentos reais a uma issue.
 
 ## Licença
 

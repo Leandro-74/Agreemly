@@ -21,3 +21,9 @@ All notable changes to this project are documented here, following
   and a result screen with `aprovado`/`revisar` status. Core intake is
   split into `prepare_scan`/`confirm_scan` phases behind the existing
   `scan_and_save` wrapper.
+
+### Removed
+
+- Python application, tests and packaging removed on the `beta` branch
+  (still available on `main` until the merge); the Python CI jobs were
+  replaced by the Rust-only pipeline with a shell privacy check.

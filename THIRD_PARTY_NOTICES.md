@@ -1,32 +1,23 @@
 # Third-party notices
 
-Agreemly is distributed under the MIT license. The main runtime dependencies and their licenses are listed below. This file is a summary, not a replacement for the license texts shipped by each project.
+Agreemly is distributed under the MIT license. The main Rust runtime dependencies and their licenses are listed below. This file is a summary, not a replacement for the license texts shipped by each project.
 
 | Component | License | Use |
 | --- | --- | --- |
-| Textual | MIT | Terminal interface |
-| Typer | MIT | Command line |
-| Pydantic | MIT | Data validation |
-| pypdfium2 | Apache-2.0 OR BSD-3-Clause | PDF rendering and text extraction |
-| PDFium | BSD-3-Clause | PDF engine used by pypdfium2 |
-| pypdf | BSD-3-Clause | PDF page splitting |
-| RapidOCR | Apache-2.0 | Local OCR pipeline |
-| ONNX Runtime | MIT | Local OCR inference |
-| PP-OCR models | Apache-2.0 | OCR detection and recognition |
-| Pillow | HPND | Image handling |
-| NumPy | BSD-3-Clause | Array handling |
-| platformdirs | MIT | Default workspace paths |
-| tomli-w | MIT | Configuration writing |
+| StepBrother crates (`stepbrother-core`, `stepbrother-escl`, `stepbrother-api`) | MIT OR Apache-2.0 | eSCL/AirScan scanning and PDF assembly, consumed by Git tag `v0.1.1` |
+| SQLite (bundled by `rusqlite`) | Public domain | Catalog storage |
+| `rusqlite` | MIT | SQLite binding |
+| `tokio` | MIT | Async runtime |
+| `serde`, `toml`, `chrono`, `directories` | MIT OR Apache-2.0 | Configuration and data plumbing |
+| `clap` | MIT OR Apache-2.0 | Command line parsing |
+| `ratatui`, `crossterm` | MIT | Terminal interface |
+| `anyhow`, `thiserror`, `async-trait`, `futures-util` | MIT OR Apache-2.0 | Errors and async utilities |
 
 Development and build tools:
 
 | Component | License | Use |
 | --- | --- | --- |
-| pytest | MIT | Tests |
-| pytest-asyncio | Apache-2.0 | Async tests |
-| Ruff | MIT | Linting and formatting |
-| mypy | MIT | Type checking |
-| ReportLab | BSD-3-Clause | Synthetic test PDFs |
-| PyInstaller | GPL-2.0 with bootloader exception | Windows packaging |
+| Rust stable toolchain, `rustfmt`, `clippy` | MIT OR Apache-2.0 | Build, format and lint |
+| `tempfile` | MIT OR Apache-2.0 | Tests |
 
-The OCR model files are downloaded during development or build, verified by checksum and bundled with the portable distribution. They are not committed to this repository.
+OCR model files are not bundled or committed yet; the Rust OCR engine wiring is pending (see issue #1). When wired, models will be local files, verified by checksum, and never downloaded at runtime.

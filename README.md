@@ -1,7 +1,7 @@
 <h1 align="center">Agreemly</h1>
 
 <p align="center">
-  Local desktop tool to split, classify, extract and catalog documents from Brazilian public agreements.
+  Local tool to create convenio folder trees, scan, catalog and file documents from Brazilian public agreements.
 </p>
 
 <p align="center">
@@ -10,108 +10,113 @@
 
 > ⚠️ Early development. Do not use the output for official accountability without human review.
 
-> **Rust rewrite in progress:** the `beta` branch contains a Rust reimplementation (core library + CLI) that links the StepBrother scanning crates directly, creates the standard convenio folder tree under `Documents/Convênios`, and files scanned documents by type with operator-confirmed fields. Its ratatui interface (`agreemly tui`) runs the same intake flow interactively, with a review step where the operator confirms or edits the proposed fields before saving. The Python application on `main` remains the reference build until the beta is validated. See [issue #1](https://github.com/Leandro-74/Agreemly/issues/1) and `docs/STATUS.md`.
+> **Rust rewrite (beta branch):** this branch is a Rust reimplementation (core library, CLI and terminal interface) that links the StepBrother scanning crates directly, creates the standard convenio folder tree under `Documents/Convênios`, and files scanned documents by type with operator-confirmed fields. The ratatui interface (`agreemly tui`) runs the intake flow interactively, with a review step in which the operator confirms or edits the proposed fields before saving. The former Python application was removed from this branch and remains on `main` until the beta is validated and merged. See [issue #1](https://github.com/Leandro-74/Agreemly/issues/1) and `docs/STATUS.md`.
 
 ## About
 
-Agreemly receives a single scanned PDF that represents a payment block from a public agreement. It separates the block into individual documents, classifies each document, extracts key fields and records the links between documents in a local SQLite database. The result is an organized folder tree and a searchable catalog.
+Agreemly organizes documents from Brazilian public agreements (convênios) on the local machine. On the Rust beta branch the intake is one document at a time: you create a convenio (its standard folder tree is created for you), pick a document type, scan the document on an ADF feeder or flatbed scanner, confirm or edit the proposed fields, and the software files the PDF into the convenio tree and catalogs it in a local SQLite database with full field provenance.
 
-The tool is designed for Brazilian municipal accounting workflows, including transferências especiais, emendas impositivas, convênios simplificados and fundo a fundo transfers. It runs entirely on the local machine. No document is uploaded to a server.
+The tool is designed for Brazilian municipal accounting workflows, including transferências especiais, emendas impositivas, convênios simplificados and fundo a fundo transfers. Everything runs locally. Documents are never uploaded to a server; scanning talks only to the scanner on the LAN (eSCL/AirScan).
 
 ## Features
 
-- Keep the original PDF unchanged and work from a local copy.
-- Split a scanned block into individual PDFs without re-encoding pages.
-- Classify pages and group them into documents, including continuation pages.
-- Extract values, dates, document numbers, CNPJ and process identifiers.
-- Detect links between liquidation notes, commitments, invoices, measurement reports, tax notes and payment receipts.
-- Store the catalog in SQLite with full-text search.
-- Review low-confidence results in a terminal interface.
-- Export an organized folder tree for filing and later manual entry in the transparency portal.
-- Reuse OCR results through a local page cache.
+- Create a convenio and its standard folder tree (11 type subfolders) under `Documents/Convênios` by default; the root is configurable.
+- Scan single documents by type from the ADF (simplex or duplex) or the flatbed, through the StepBrother eSCL crates linked as a library.
+- Confirm or edit proposed fields before saving, in the terminal interface or with CLI flags; operator values always override OCR proposals.
+- File documents following the operator pattern: type subfolder (or the convenio root) and `{identifier} - {document label}.pdf` file names, collision-safe.
+- Catalog everything in SQLite (WAL, foreign keys, parameterized queries) with field source/confidence and an audit trail.
+- Send beta types and documents with missing or invalid required fields to review (`revisar`) instead of silently approving them.
+- Work fully offline at runtime. Discarding a reviewed scan deletes its cached copy.
 
 ## Requirements
 
-- Python 3.12
+- Rust stable toolchain (edition 2024) to build
 - Windows 10/11 or Linux
+- An eSCL/AirScan network scanner on the LAN (only when scanning)
 - 4 GB of RAM or more
 - No internet connection at runtime
 
 ## Installation
 
 ```bash
-git clone https://github.com/OWNER/agreemly.git
-cd agreemly
-uv sync --all-extras
-uv run agreemly doctor
+git clone https://github.com/Leandro-74/Agreemly.git
+cd Agreemly
+cargo build --release
+cargo run -p agreemly-cli -- doctor
 ```
 
-### Windows portable build
-
-Run the build on Windows:
-
-```powershell
-./scripts/build_windows.ps1
-```
-
-The result is `dist/agreemly-windows.zip`. Extract it to a local folder and run `agreemly.exe`. No administrator rights are required. The OCR models are included and the application works offline.
+The build produces `agreemly` and `agreemly-tui` binaries under `target/release/`. Copy them to a local folder and run them directly; no administrator rights are required. There is no installer bundle yet on the beta branch.
 
 ## Usage
 
 ```bash
-uv run agreemly
+cargo run -p agreemly-cli -- tui
+# or, after building:
+./target/release/agreemly tui
 ```
 
-The terminal interface opens. On the first run, choose a workspace folder. The workspace holds the database, original PDFs, review files and exports.
+The terminal interface opens on the convenio list. The workspace (database, scan cache, logs) defaults to `Documents/Agreemly` and can be overridden with `--workspace` or `AGREEMLY_WORKSPACE`. Convenio folders default to `Documents/Convênios` (`--convenios-dir` or `AGREEMLY_CONVENIOS_DIR`).
 
 ### First run
 
-1. Create or choose a workspace.
-2. Register a convenio.
-3. Add a payment block PDF.
-4. Wait for OCR and classification.
-5. Review the proposed documents and links.
-6. Export the approved documents.
+1. Configure the scanner: set `[scanner] device_url` in the workspace `config.toml`, the `AGREEMLY_SCANNER_URL` environment variable, or pass `--device`. `agreemly doctor` discovers eSCL scanners on the LAN by mDNS.
+2. Register a convenio (press `n` in the interface or run `agreemly convenio add NUMERO`). Its folder tree is created with the standard subfolders.
+3. Add a document: choose the type, scan source and fields, then scan.
+4. Review the proposed fields, correct what is wrong, and confirm to save.
 
-### Options
+### CLI equivalent
 
-- `agreemly doctor`: check the environment, database and OCR models.
-- `agreemly init PATH`: create a workspace at `PATH`.
-- `agreemly ingest FILE`: process a block without opening the TUI.
-- `agreemly list`: list blocks and documents.
-- `agreemly export BLOCK`: export an approved block.
-- `agreemly convenio add NUMBER`: register a convenio.
+```bash
+cargo run -p agreemly-cli -- scan add \
+  --convenio 0001/2099 --type nota_empenho --source adf \
+  --numero 0002-1-2099 --field data=05/01/2099 --field valor=1.000,00
+```
+
+### Commands
+
+- `agreemly doctor`: check paths, database, scanner configuration and discover scanners.
+- `agreemly tui`: open the interactive terminal interface.
+- `agreemly types`: list the document type catalog.
+- `agreemly convenio add NUMERO`: register a convenio and create its folder tree.
 - `agreemly convenio list`: list convenios.
+- `agreemly scan add ...`: scan and file one document from the command line.
 
 ## Project structure
 
 ```text
 agreemly/
-├── src/agreemly/      # application code
-├── tests/             # synthetic tests, no real documents
-├── docs/              # architecture, types, privacy and evaluation
-├── profiles/          # layout profiles without real data
-├── scripts/           # maintenance and packaging scripts
+├── crates/
+│   ├── agreemly-core/   # catalog, store, filing, scanning intake
+│   ├── agreemly-cli/    # clap command line
+│   └── agreemly-tui/    # ratatui terminal interface
+├── docs/                # architecture, types, privacy, evaluation, status
+├── scripts/             # privacy check
 ├── README.md
 └── README.pt-BR.md
 ```
 
 ## How it works
 
-1. The PDF is hashed and copied to the workspace.
-2. Each page is checked for a text layer. Scanned pages go through local OCR.
-3. Page text and layout features feed the document classifier.
-4. Sequential pages are grouped into documents, including continuation pages.
-5. Fields and identifiers are extracted and validated.
-6. A link engine compares identifiers, values, dates and CNPJ.
-7. Low-confidence results are sent to review.
-8. Approved documents are exported as individual PDFs.
+1. Registering a convenio creates its folder tree under the convenios root.
+2. Scanner capabilities are read and the requested settings (source, DPI, color, page size, format) are validated against them.
+3. Pages are streamed from the scanner (ADF until the feeder is empty; one page on the flatbed) and assembled into a PDF by embedding the JPEG pages without re-encoding.
+4. The scanned source PDF is kept in the workspace scan cache. OCR proposals (engine wiring pending) are merged under the operator's values.
+5. In the review step the operator confirms or edits the fields; nothing is filed before confirmation.
+6. Validation (required fields, CNPJ check digits) decides between `aprovado` and `revisar`; beta types always go to review.
+7. The filed PDF is written atomically (temporary file plus rename) into the type subfolder or convenio root, named by the operator pattern, and the document, fields and audit entry are stored in SQLite.
+
+### Known limitations
+
+- Single-document intake only. Splitting scanned payment blocks, page classification and document linking from the former Python application are not ported yet (see issue #1).
+- The Rust OCR engine is not wired yet, so fields currently come from operator input confirmed in the review step.
+- Scanning requires an eSCL/AirScan scanner on the same LAN (or a configured device URL). TWAIN/WIA/SANE are not supported.
+- No installer or portable bundle yet on the beta branch; build the binaries with Cargo.
 
 ## Privacy
 
 This project is public. Real documents, personal data, CNPJ, values, names and screenshots must never be committed. Samples stay outside the repository. Tests use synthetic data generated at runtime.
 
-The application does not send data over the network. OCR models are local files bundled with the distribution.
+The application does not send documents over the network; the only network endpoint is the scanner on the LAN. OCR models, once wired, will be local files and will never be downloaded at runtime or committed.
 
 ## Documentation
 
@@ -119,17 +124,17 @@ The application does not send data over the network. OCR models are local files 
 - [Document types](docs/document-types.md)
 - [Privacy](docs/privacy.md)
 - [Evaluation](docs/evaluation.md)
+- [Status](docs/STATUS.md)
 
 ## Troubleshooting
 
-- **OCR model not found**: run `agreemly doctor` and follow the model setup instructions.
+- **Scanner not configured or not found**: run `agreemly doctor` to discover scanners on the LAN, or set the device URL in the workspace `config.toml` (`[scanner]`), `AGREEMLY_SCANNER_URL`, or `--device`.
 - **Terminal shows broken characters**: use Windows Terminal or a UTF-8 terminal.
-- **PDF is encrypted**: remove the password in a local copy before importing.
 - **Workspace on a network drive**: move it to a local disk. SQLite is not reliable over network shares.
 
 ## Contributing
 
-Found a bug or have an idea? Open an [issue](https://github.com/OWNER/agreemly/issues) or send a pull request. Never attach real documents to an issue.
+Found a bug or have an idea? Open an [issue](https://github.com/Leandro-74/Agreemly/issues) or send a pull request. Never attach real documents to an issue.
 
 ## License
 

@@ -6,11 +6,11 @@ Agreemly processes documents that usually contain personal data, bank data and p
 
 - Never commit a real PDF, image, database, extracted text, screenshot or spreadsheet.
 - Never commit names, CNPJ, CPF, addresses, bank accounts, values or document numbers from real blocks.
-- Tests generate synthetic PDFs at runtime. Test values are fictitious.
+- Tests use synthetic data generated at runtime (fake scanners/OCR, fictitious identifiers). Test values are fictitious.
 - Documentation uses fictitious examples only.
 - Logs do not contain full text, names, CNPJ or bank data.
 - The privacy check runs in CI and blocks tracked binary documents, sensitive directories and CNPJ/CPF-like values outside tests.
-- The runtime source must not import network clients.
+- Runtime crates must not add network clients beyond the LAN scanner protocol provided by the StepBrother crates. CI enforces this in `crates/*/src`.
 
 ## Local samples
 
@@ -25,10 +25,9 @@ The workspace is local. SQLite is not reliable over network shares, so keep it o
 
 ## Runtime network
 
-- OCR runs locally with ONNX Runtime.
-- Models are local files bundled with the portable build.
+- The only runtime network endpoint is the scanner on the LAN (eSCL/AirScan).
+- OCR (when wired) runs locally with ONNX Runtime; model files are local files, never downloaded at runtime and never committed.
 - No telemetry, analytics, crash upload or remote logging.
-- Model downloads are allowed only in development or build scripts, never during normal use.
 
 ## Logs
 
@@ -36,7 +35,7 @@ Use relative block/document identifiers and error categories. Do not log page te
 
 ## Data lifecycle
 
-- The original PDF is copied once and kept immutable.
-- The database stores the catalog and the OCR cache.
-- Exported PDFs are derived files and can be regenerated.
-- Deleting a block removes its catalog rows. The original file and exported files must be removed explicitly by the user.
+- Scanned source PDFs are kept immutable in the workspace scan cache; discarded scans are deleted.
+- The database stores convenios, documents, fields with provenance and the audit trail.
+- Filed PDFs in the convenio tree are the operator deliverable; catalog rows point to them.
+- Removing files or catalog rows is manual for now (there is no delete command yet).

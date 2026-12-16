@@ -2,7 +2,7 @@
 
 ## Project
 
-Agreemly is a local, offline tool for Brazilian public agreement (convênio) document workflows. It receives a scanned payment block as a single PDF, splits it into individual documents, classifies each document, extracts key fields, detects links between documents, stores the catalog in SQLite and exports an organized folder tree.
+Agreemly is a local, offline tool for Brazilian public agreement (convênio) document workflows. On the Rust `beta` branch it creates the convenio folder tree, scans single documents (ADF feeder or flatbed) via the StepBrother crates, lets the operator confirm or edit the proposed fields, files each document following the operator naming pattern and catalogs it in SQLite. The former Python application (scanned payment-block splitting, classification and linking) was removed from this branch and remains on `main` until the beta is validated and merged (see issue #1).
 
 The repository is public. Every rule below applies to code, tests, documentation, issues, commits, fixtures and screenshots.
 
@@ -17,28 +17,28 @@ The repository is public. Every rule below applies to code, tests, documentation
 
 - Never commit real documents, personal data, names, CNPJ, CPF, addresses, values, bank data, screenshots or extracted text.
 - Real sample blocks stay outside the repository. The default local sample folder is not tracked.
-- Tests use synthetic PDFs and synthetic values generated at runtime. Mark synthetic values clearly.
+- Tests use synthetic values generated at runtime (fake scanners/OCR, fictitious identifiers). Mark synthetic values clearly.
 - Documentation uses fictitious examples only.
 - Logs must not contain full document text, names, CNPJ or bank data. Log relative workspace identifiers and error categories.
 - The application must not send data over the network at runtime. No telemetry, analytics, crash upload or remote logging.
 - OCR models are local files. Model downloads are allowed only in development and build scripts, never at runtime.
-- The application must not depend on AGPL libraries. The project is MIT licensed and distributes a portable Windows build.
+- The application must not depend on AGPL libraries. The project is MIT licensed and ships single-binary Rust builds.
 - `.env` is for secrets only and is ignored by Git. A committed `.env.example` may contain names and fictitious placeholders only.
 - Temporary files created for previews must stay inside the workspace cache and be removed when no longer needed.
 
 ## Architecture
 
-- `src/agreemly/core/` contains the headless engine. It must not import Textual or Typer.
-- `src/agreemly/tui/` contains the Textual interface. It calls the core through services, never through SQL directly.
-- `src/agreemly/cli.py` contains the Typer command line. It calls the same services as the TUI.
-- `src/agreemly/core/store/` owns SQLite access and migrations.
-- `src/agreemly/core/catalog/` owns document type definitions, page signatures and expected sequences.
-- `src/agreemly/core/ocr/` owns OCR engines behind a common interface.
-- `src/agreemly/core/export/` owns PDF splitting and folder output.
-- `profiles/` contains layout profiles without real data. User-specific overrides live in the workspace, not in the repository.
-- The database is the source of truth. Exported folders are a derived artifact.
-- The original PDF is immutable. Never modify it in place.
-- PDF page extraction must preserve the original page content. Do not re-render pages to create output PDFs.
+- `crates/agreemly-core/` contains the headless engine (catalog, store, filing, scanning intake). It must not depend on the CLI or TUI crates.
+- `crates/agreemly-tui/` contains the ratatui terminal interface (PT-BR strings). It calls the core through its services, never through SQL directly.
+- `crates/agreemly-cli/` contains the clap command line. It calls the same core services as the TUI.
+- `store.rs` in the core owns SQLite access (schema v1: convenio, payment, document, field, audit).
+- `catalog.rs` owns document type definitions, the standard subfolder layout, required fields and identifier fields.
+- `scan.rs` owns the `ScannerBackend` trait; `ocr.rs` owns the `OcrEngine` trait and field provenance.
+- `intake.rs` owns the prepare/confirm flow: scan, merge proposals under operator values, validate, file, catalog.
+- StepBrother crates are consumed as Git dependencies pinned by tag (`v0.1.1`). Never modify the StepBrother repository from here.
+- The database is the source of truth for the catalog; filed PDFs in the convenio tree are the deliverable.
+- Scanned source PDFs stay immutable in the workspace scan cache. Never modify them in place.
+- PDF assembly must preserve the original page content. Do not re-render pages to create output PDFs.
 
 ## Domain glossary
 
@@ -83,9 +83,9 @@ The catalog must cover all document types required by the product, including:
 
 To add a type:
 
-1. Add a `DocumentType` entry with a stable English id, Portuguese label, folder name, page signatures, required fields and identifier schemes.
-2. Add extraction rules in `core/extract/` if the generic extractor is not enough.
-3. Add validation rules in `core/validate.py` when the document carries values or identifiers.
+1. Add a `DocumentType` entry in `catalog.rs` with a stable English id, Portuguese labels, standard subfolder (or convenio root), required fields and identifier field.
+2. Make sure the identifier/required fields flow through `intake.rs` (the operator form is generated from the catalog; add OCR extraction behind the `OcrEngine` trait when the engine is wired).
+3. Add validation in `intake.rs` when the document carries values or identifiers (e.g. CNPJ check digits).
 4. Add synthetic tests. Do not use a real document.
 5. Update `docs/document-types.md`.
 6. Mark the type as `beta` until it has been calibrated on real samples outside the repository.
@@ -97,33 +97,33 @@ A document link must never block cataloging. Missing or ambiguous links are flag
 - Never silently guess a critical value, date, document number or CNPJ.
 - Auto-approval requires high confidence, required fields and passed validations.
 - Low confidence, missing fields, failed validation and ambiguous links go to review.
-- Every extracted field stores its page, source text, bounding box when available, confidence and extractor version.
+- Every field stores its value, source (`user`, `ocr`), confidence and extractor name; page/bounding-box provenance is added when the OCR engine is wired.
 - Use deterministic validation first: CNPJ check digits, NFe access key check digits, sums, date order and value consistency.
 - A wrong critical value that was auto-approved is a release-blocking bug.
 
 ## Coding standards
 
-- Python 3.12, full type hints on public functions.
-- Use `pathlib` for paths and UTF-8 for text files.
-- Keep the core synchronous and testable. Run long work in TUI workers.
-- Use Pydantic models at service boundaries.
-- Use parameterized SQL. Never build SQL with string interpolation.
-- Use `sqlite3` from the standard library. Enable foreign keys and WAL mode.
-- Use `pypdfium2` for rendering and text extraction, and `pypdf` for page splitting.
-- Do not add PyMuPDF or other AGPL dependencies.
-- Do not add network clients to runtime dependencies.
-- Format and lint with `ruff`. Type-check with `mypy`.
+- Rust stable (edition 2024, see `rust-toolchain.toml`); full type hints on public functions.
+- Use `PathBuf`/`Path` for paths and UTF-8 for text files.
+- Keep the core testable without a terminal. Run long work (scanning) off the TUI event loop (worker thread).
+- Keep service boundaries explicit: core traits for scanning (`ScannerBackend`) and OCR (`OcrEngine`); DTO structs (`FieldInput`, `IntakeRequest`) cross crate boundaries.
+- Use parameterized SQL (`rusqlite::params!`). Never build SQL with string interpolation.
+- Use SQLite via `rusqlite` (bundled). Enable foreign keys and WAL mode.
+- Consume StepBrother crates by pinned Git tag; never vendor or modify them.
+- Do not add AGPL dependencies.
+- Do not add network clients to runtime dependencies beyond the LAN scanner protocol via StepBrother.
+- Format with `cargo fmt`, lint with `cargo clippy` (workspace lints; CI uses `-D warnings`).
 - Prefer small, explicit functions over clever abstractions.
 
 ## Testing
 
-- Run `uv run pytest` before every commit.
-- Run `uv run ruff check src tests scripts` and `uv run mypy src` before every commit.
+- Run `cargo test --workspace` before every commit.
+- Run `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` before every commit.
 - Add a regression test for every bug before or alongside the fix.
-- Tests must never download documents or use real data.
-- Generate synthetic PDFs at test time. Keep test values fictitious.
-- Test the core without Textual. Use Textual pilot tests only for UI behavior.
-- The privacy check runs in CI and fails on tracked binary documents or suspicious personal data patterns.
+- Tests must never download documents or use real data. No physical scanner in tests: use fake backends.
+- Generate synthetic data at test time. Keep test values fictitious.
+- Test the core without the terminal. Test the TUI state model and rendering (`TestBackend`) without a TTY.
+- The privacy check (`scripts/check_privacy.sh`) runs in CI and fails on tracked binary documents or suspicious personal data patterns.
 
 ## Commits
 
@@ -136,12 +136,11 @@ A document link must never block cataloging. Missing or ambiguous links are flag
 
 ## Packaging
 
-- Windows distribution is a portable ZIP built with PyInstaller in one-folder mode.
-- Include the Python runtime, OCR models and a launcher. Do not require administrator rights.
-- Use `scripts/build_windows.ps1` and `scripts/prepare_models.py`. The build may download OCR models; the user's first run must not.
-- The build must not download models or documents during the user's first run.
-- Linux development uses `uv`. The portable Windows build does not require `uv` or Python on the target machine.
-- Keep the build reproducible with a pinned Python version and lock file.
+- Release builds are single binaries from `cargo build --release` (`agreemly`, `agreemly-tui`); no installer bundle exists yet on the beta branch.
+- Binaries must run from a plain local folder without administrator rights or a preinstalled runtime.
+- The build must not download models or documents during the user's first run; OCR model bundling is future work (see issue #1).
+- Linux and Windows development both use Cargo with the pinned lock file (`Cargo.lock`) and the stable toolchain from `rust-toolchain.toml`.
+- Keep the build reproducible: pinned toolchain channel and committed lock file.
 
 ## Documentation
 
