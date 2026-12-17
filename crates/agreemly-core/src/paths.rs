@@ -22,13 +22,24 @@ pub struct Paths {
 
 impl Paths {
     /// Discovers locations from the environment and the platform defaults.
+    ///
+    /// Each root resolves independently: an explicit environment value
+    /// (absolutized) wins, and the platform Documents directory is
+    /// only consulted for roots that still need a default — so fully
+    /// explicit environments work even where no Documents directory
+    /// can be resolved.
     pub fn discover() -> Result<Self> {
-        let documents = documents_dir()?;
+        let workspace = match env_root("AGREEMLY_WORKSPACE") {
+            Some(path) => absolutize(path)?,
+            None => documents_dir()?.join("Agreemly"),
+        };
+        let convenios_root = match env_root("AGREEMLY_CONVENIOS_DIR") {
+            Some(path) => absolutize(path)?,
+            None => documents_dir()?.join("Convênios"),
+        };
         Ok(Self {
-            workspace: env::var_os("AGREEMLY_WORKSPACE")
-                .map_or_else(|| documents.join("Agreemly"), PathBuf::from),
-            convenios_root: env::var_os("AGREEMLY_CONVENIOS_DIR")
-                .map_or_else(|| documents.join("Convênios"), PathBuf::from),
+            workspace,
+            convenios_root,
         })
     }
 
@@ -77,29 +88,45 @@ impl Paths {
 
     /// Loads `[ocr]` settings; used only when the `ocr` feature and a
     /// configured `model_dir` together enable the PP-OCR engine.
-    pub fn load_ocr_config(&self) -> OcrConfig {
-        let mut config = OcrConfig::default();
-        if let Ok(text) = fs::read_to_string(self.config_path())
-            && let Ok(parsed) = toml::from_str::<FileConfig>(&text)
-            && let Some(ocr) = parsed.ocr
-        {
-            config = ocr;
-        }
+    ///
+    /// A missing `config.toml` yields defaults; a malformed one is an
+    /// error (never silently replaced by defaults).
+    pub fn load_ocr_config(&self) -> Result<OcrConfig> {
+        let mut config = self.load_file_config()?.ocr.unwrap_or_default();
         config.apply_env_overrides();
-        config
+        Ok(config)
     }
 
-    pub fn load_scanner_config(&self) -> ScannerConfig {
-        let mut config = ScannerConfig::default();
-        if let Ok(text) = fs::read_to_string(self.config_path())
-            && let Ok(parsed) = toml::from_str::<FileConfig>(&text)
-            && let Some(scanner) = parsed.scanner
-        {
-            config = scanner;
-        }
-        config.apply_env_overrides();
-        config
+    /// Loads `[scanner]` settings. A missing `config.toml` yields
+    /// defaults; a malformed one is an error.
+    pub fn load_scanner_config(&self) -> Result<ScannerConfig> {
+        let mut config = self.load_file_config()?.scanner.unwrap_or_default();
+        config.apply_env_overrides()?;
+        Ok(config)
     }
+
+    fn load_file_config(&self) -> Result<FileConfig> {
+        match fs::read_to_string(self.config_path()) {
+            Ok(text) => {
+                toml::from_str::<FileConfig>(&text).map_err(|error| CoreError::InvalidField {
+                    name: "config".to_owned(),
+                    reason: format!("invalid config.toml: {error}"),
+                })
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(FileConfig::default()),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+fn env_root(name: &str) -> Option<PathBuf> {
+    env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+fn absolutize(path: PathBuf) -> Result<PathBuf> {
+    Ok(std::path::absolute(path)?)
 }
 
 fn documents_dir() -> Result<PathBuf> {
@@ -145,18 +172,31 @@ impl Default for ScannerConfig {
 }
 
 impl ScannerConfig {
-    fn apply_env_overrides(&mut self) {
-        if let Ok(value) = env::var("AGREEMLY_SCANNER_URL") {
+    fn apply_env_overrides(&mut self) -> Result<()> {
+        if let Ok(value) = env::var("AGREEMLY_SCANNER_URL")
+            && !value.is_empty()
+        {
             self.device_url = Some(value);
         }
-        if let Ok(value) = env::var("AGREEMLY_SCANNER_SOURCE") {
+        if let Ok(value) = env::var("AGREEMLY_SCANNER_SOURCE")
+            && !value.is_empty()
+        {
             self.source = value;
         }
         if let Ok(value) = env::var("AGREEMLY_SCANNER_DPI")
-            && let Ok(dpi) = value.parse()
+            && !value.trim().is_empty()
         {
+            let dpi: u32 = value.trim().parse().map_err(|_| {
+                CoreError::InvalidScannerSettings(format!("invalid AGREEMLY_SCANNER_DPI '{value}'"))
+            })?;
+            if dpi == 0 {
+                return Err(CoreError::InvalidScannerSettings(
+                    "AGREEMLY_SCANNER_DPI must be greater than zero".to_owned(),
+                ));
+            }
             self.dpi = dpi;
         }
+        Ok(())
     }
 }
 
@@ -174,13 +214,13 @@ pub struct OcrConfig {
 
 impl OcrConfig {
     fn apply_env_overrides(&mut self) {
-        if let Ok(value) = env::var("AGREEMLY_OCR_MODEL_DIR") {
+        if let Some(value) = env::var_os("AGREEMLY_OCR_MODEL_DIR").filter(|v| !v.is_empty()) {
             self.model_dir = Some(PathBuf::from(value));
         }
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct FileConfig {
     scanner: Option<ScannerConfig>,
     ocr: Option<OcrConfig>,
@@ -205,4 +245,55 @@ fn default_page_size() -> String {
 /// Returns the user's documents directory (configurable in tests via env).
 pub fn user_documents_dir() -> Result<PathBuf> {
     documents_dir()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths_with_config(contents: Option<&str>) -> (tempfile::TempDir, Paths) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = Paths::with_roots(dir.path().join("ws"), dir.path().join("conv"));
+        if let Some(contents) = contents {
+            fs::create_dir_all(&paths.workspace).expect("workspace dir");
+            fs::write(paths.config_path(), contents).expect("write config");
+        }
+        (dir, paths)
+    }
+
+    #[test]
+    fn missing_config_yields_defaults() {
+        let (_dir, paths) = paths_with_config(None);
+        let scanner = paths.load_scanner_config().expect("defaults");
+        assert_eq!(scanner.source, "auto");
+        assert_eq!(scanner.dpi, 300);
+        let ocr = paths.load_ocr_config().expect("ocr defaults");
+        assert!(ocr.model_dir.is_none());
+    }
+
+    #[test]
+    fn malformed_config_is_an_error_not_defaults() {
+        let (_dir, paths) = paths_with_config(Some("[scanner\ndevice_url = "));
+        assert!(paths.load_scanner_config().is_err());
+        assert!(paths.load_ocr_config().is_err());
+    }
+
+    #[test]
+    fn wrongly_typed_config_value_is_an_error() {
+        let (_dir, paths) = paths_with_config(Some("[scanner]\ndpi = \"300\"\n"));
+        assert!(paths.load_scanner_config().is_err());
+    }
+
+    #[test]
+    fn valid_config_sections_load() {
+        let (_dir, paths) = paths_with_config(Some(
+            "[scanner]\ndevice_url = \"http://192.0.2.10\"\nsource = \"adf\"\ndpi = 200\n\n[ocr]\nmodel_dir = \"/tmp/models\"\n",
+        ));
+        let scanner = paths.load_scanner_config().expect("scanner config");
+        assert_eq!(scanner.device_url.as_deref(), Some("http://192.0.2.10"));
+        assert_eq!(scanner.source, "adf");
+        assert_eq!(scanner.dpi, 200);
+        let ocr = paths.load_ocr_config().expect("ocr config");
+        assert_eq!(ocr.model_dir, Some(PathBuf::from("/tmp/models")));
+    }
 }

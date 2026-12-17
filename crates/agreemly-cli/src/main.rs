@@ -99,7 +99,7 @@ enum ScanAction {
         device: Option<String>,
         /// Ingest an existing PDF file instead of scanning; field
         /// proposals come from its text layer.
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["source", "device", "dpi", "color"])]
         pdf: Option<PathBuf>,
         #[arg(long)]
         dpi: Option<u32>,
@@ -160,18 +160,46 @@ fn parse_fields(numero: Option<&str>, raw: &[String]) -> anyhow::Result<Vec<Fiel
     Ok(fields)
 }
 
+fn absolutize(path: &std::path::Path) -> anyhow::Result<PathBuf> {
+    Ok(std::path::absolute(path)?)
+}
+
 fn setup(cli: &Cli) -> anyhow::Result<(Paths, Store)> {
-    let mut paths = Paths::discover()?;
-    if let Some(workspace) = &cli.workspace {
-        paths.workspace = workspace.clone();
-    }
-    if let Some(convenios_dir) = &cli.convenios_dir {
-        paths.convenios_root = convenios_dir.clone();
-    }
+    // With both roots explicit, skip platform discovery entirely
+    // (it can fail on machines without a resolvable Documents dir).
+    let paths = if let (Some(workspace), Some(convenios_dir)) = (&cli.workspace, &cli.convenios_dir)
+    {
+        Paths::with_roots(absolutize(workspace)?, absolutize(convenios_dir)?)
+    } else {
+        let mut paths = Paths::discover()?;
+        if let Some(workspace) = &cli.workspace {
+            paths.workspace = absolutize(workspace)?;
+        }
+        if let Some(convenios_dir) = &cli.convenios_dir {
+            paths.convenios_root = absolutize(convenios_dir)?;
+        }
+        paths
+    };
     paths.ensure_workspace_dirs()?;
     let store = Store::new(&paths.db_path());
     store.initialize()?;
     Ok((paths, store))
+}
+
+/// Resolves a convenio by numeric database id first, then by numero
+/// (a purely numeric numero still resolves when no id matches).
+fn resolve_convenio(
+    store: &Store,
+    convenio_ref: &str,
+) -> anyhow::Result<agreemly_core::store::Convenio> {
+    if let Ok(id) = convenio_ref.parse::<i64>()
+        && let Some(convenio) = store.get_convenio(id)?
+    {
+        return Ok(convenio);
+    }
+    store
+        .find_convenio_by_numero(convenio_ref)?
+        .with_context(|| format!("convenio '{convenio_ref}' not found"))
 }
 
 #[tokio::main]
@@ -270,11 +298,11 @@ async fn main() -> anyhow::Result<()> {
 }
 
 async fn doctor(paths: &Paths) -> anyhow::Result<()> {
-    let scanner = paths.load_scanner_config();
+    let scanner = paths.load_scanner_config()?;
     println!("workspace: {}", paths.workspace.display());
     println!("convenios root: {}", paths.convenios_root.display());
     println!("database: {}", paths.db_path().display());
-    let ocr_config = paths.load_ocr_config();
+    let ocr_config = paths.load_ocr_config()?;
     #[cfg(feature = "ocr")]
     let ppocr_status = match &ocr_config.model_dir {
         Some(dir) => format!("ppocr (model_dir={})", dir.display()),
@@ -333,9 +361,9 @@ fn convenio_add(
         &folder_path.to_string_lossy(),
     )?;
     store.add_audit("convenio", id, "created", &folder_path.to_string_lossy())?;
-    println!("convenio {id} registrado");
-    println!("pasta: {}", folder_path.display());
-    println!("subpastas garantidas: {}", created.len() - 1);
+    println!("convenio {id} registered");
+    println!("folder: {}", folder_path.display());
+    println!("subfolders ensured: {}", created.len() - 1);
     Ok(())
 }
 
@@ -344,28 +372,44 @@ fn convenio_add(
 /// placeholder (no proposals). A configured-but-broken model directory
 /// is an error, never a silent fallback.
 fn scan_ocr_engine(paths: &Paths) -> anyhow::Result<Box<dyn OcrEngine>> {
-    #[cfg(feature = "ocr")]
-    if let Some(model_dir) = paths.load_ocr_config().model_dir {
-        let engine = agreemly_core::PpOcrEngine::new(&model_dir)
-            .with_context(|| format!("failed to load OCR models from {}", model_dir.display()))?;
-        return Ok(Box::new(engine));
+    if let Some(model_dir) = paths.load_ocr_config()?.model_dir {
+        #[cfg(feature = "ocr")]
+        {
+            let engine = agreemly_core::PpOcrEngine::new(&model_dir).with_context(|| {
+                format!("failed to load OCR models from {}", model_dir.display())
+            })?;
+            return Ok(Box::new(engine));
+        }
+        #[cfg(not(feature = "ocr"))]
+        {
+            let _ = &model_dir;
+            anyhow::bail!(
+                "OCR model_dir is configured but this build lacks the ocr feature (rebuild with --features ocr)"
+            );
+        }
     }
-    #[cfg(not(feature = "ocr"))]
-    let _ = paths;
     Ok(Box::new(UnavailableOcr))
 }
 
 /// OCR engine for embedded block page images: PP-OCR only when the
 /// `ocr` feature is enabled and `[ocr] model_dir` is configured.
 fn block_ocr_engine(paths: &Paths) -> anyhow::Result<Option<Box<dyn OcrEngine>>> {
-    #[cfg(feature = "ocr")]
-    if let Some(model_dir) = paths.load_ocr_config().model_dir {
-        let engine = agreemly_core::PpOcrEngine::new(&model_dir)
-            .with_context(|| format!("failed to load OCR models from {}", model_dir.display()))?;
-        return Ok(Some(Box::new(engine)));
+    if let Some(model_dir) = paths.load_ocr_config()?.model_dir {
+        #[cfg(feature = "ocr")]
+        {
+            let engine = agreemly_core::PpOcrEngine::new(&model_dir).with_context(|| {
+                format!("failed to load OCR models from {}", model_dir.display())
+            })?;
+            return Ok(Some(Box::new(engine)));
+        }
+        #[cfg(not(feature = "ocr"))]
+        {
+            let _ = &model_dir;
+            anyhow::bail!(
+                "OCR model_dir is configured but this build lacks the ocr feature (rebuild with --features ocr)"
+            );
+        }
     }
-    #[cfg(not(feature = "ocr"))]
-    let _ = paths;
     Ok(None)
 }
 
@@ -376,16 +420,12 @@ async fn block_ingest(
     convenio_ref: &str,
     parcela: Option<&str>,
 ) -> anyhow::Result<()> {
-    let convenio = match convenio_ref.parse::<i64>() {
-        Ok(id) => store.get_convenio(id)?,
-        Err(_) => store.find_convenio_by_numero(convenio_ref)?,
-    }
-    .with_context(|| format!("convenio '{convenio_ref}' not found"))?;
+    let convenio = resolve_convenio(store, convenio_ref)?;
 
     let ocr = block_ocr_engine(paths)?;
     let prepared = prepare_block(paths, store, ocr.as_deref(), pdf_path).await?;
     println!(
-        "bloco {}: {} pagina(s), {} documento(s) proposto(s), {} vinculo(s) [motor: {}]",
+        "block {}: {} page(s), {} proposed document(s), {} link(s) [engine: {}]",
         prepared.block_id,
         prepared.page_count,
         prepared.proposals.len(),
@@ -400,7 +440,7 @@ async fn block_ingest(
             .collect::<Vec<_>>()
             .join(", ");
         println!(
-            "doc {}: [{type}] paginas {pages} status={status} confianca={conf:.2}",
+            "doc {}: [{type}] pages {pages} status={status} confidence={conf:.2}",
             index + 1,
             type = proposal.type_id,
             status = proposal.status,
@@ -434,14 +474,11 @@ async fn block_ingest(
     )?;
     for result in &results {
         println!(
-            "documento {} salvo: {}",
+            "document {} saved: {}",
             result.document_id,
             result.file_path.display()
         );
-        println!(
-            "status: {} ({} pagina(s))",
-            result.status, result.page_count
-        );
+        println!("status: {} ({} page(s))", result.status, result.page_count);
     }
     Ok(())
 }
@@ -451,7 +488,7 @@ fn block_list(store: &Store) -> anyhow::Result<()> {
     for block in &blocks {
         let prefix: String = block.sha256.chars().take(12).collect();
         println!(
-            "{}\t{}\t{} pagina(s)\t{}",
+            "{}\t{}\t{} page(s)\t{}",
             block.id, prefix, block.page_count, block.status
         );
     }
@@ -476,11 +513,7 @@ async fn scan_add(
 ) -> anyhow::Result<()> {
     let doc_type_info = get_type(doc_type)
         .with_context(|| format!("unknown --type '{doc_type}' (see `agreemly types`)"))?;
-    let convenio = match convenio_ref.parse::<i64>() {
-        Ok(id) => store.get_convenio(id)?,
-        Err(_) => store.find_convenio_by_numero(convenio_ref)?,
-    }
-    .with_context(|| format!("convenio '{convenio_ref}' not found"))?;
+    let convenio = resolve_convenio(store, convenio_ref)?;
 
     let user_fields = parse_fields(numero, raw_fields)?;
     let result = if let Some(pdf_path) = pdf_path {
@@ -498,7 +531,7 @@ async fn scan_add(
         )
         .await?
     } else {
-        let config = paths.load_scanner_config();
+        let config = paths.load_scanner_config()?;
         let device_url = device.map(ToOwned::to_owned).or(config.device_url.clone()).context(
             "no scanner configured: set [scanner] device_url in config.toml, AGREEMLY_SCANNER_URL, or pass --device (or pass --pdf to ingest a PDF file)",
         )?;
@@ -526,12 +559,9 @@ async fn scan_add(
         )
         .await?
     };
-    println!("documento {} salvo", result.document_id);
-    println!("arquivo: {}", result.file_path.display());
-    println!(
-        "status: {} ({} página(s))",
-        result.status, result.page_count
-    );
+    println!("document {} saved", result.document_id);
+    println!("file: {}", result.file_path.display());
+    println!("status: {} ({} page(s))", result.status, result.page_count);
     for field in &result.fields {
         println!("{} = {} [{}]", field.name, field.value, field.source);
     }

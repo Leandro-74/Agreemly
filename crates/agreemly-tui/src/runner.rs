@@ -55,29 +55,36 @@ fn spawn_scan(paths: Paths, store: Store, job: ScanJob) -> Receiver<ScanOutcome>
 /// Picks the scanned-page OCR engine: PP-OCR when the `ocr` feature is
 /// enabled and `[ocr] model_dir` is configured, otherwise the
 /// placeholder (no proposals). A configured-but-broken model directory
+/// — or a configured `model_dir` in a build without the `ocr` feature —
 /// is an error, never a silent fallback.
 fn scan_ocr_engine(paths: &Paths) -> agreemly_core::Result<Box<dyn OcrEngine>> {
-    #[cfg(feature = "ocr")]
-    if let Some(model_dir) = paths.load_ocr_config().model_dir {
+    if let Some(model_dir) = paths.load_ocr_config()?.model_dir {
+        #[cfg(feature = "ocr")]
         return Ok(Box::new(agreemly_core::PpOcrEngine::new(&model_dir)?));
+        #[cfg(not(feature = "ocr"))]
+        {
+            let _ = model_dir;
+            return Err(CoreError::Ocr(
+                "OCR model_dir is configured but this build lacks the ocr feature (rebuild with --features ocr)"
+                    .to_owned(),
+            ));
+        }
     }
-    #[cfg(not(feature = "ocr"))]
-    let _ = paths;
     Ok(Box::new(UnavailableOcr))
 }
 
 /// Opens the interface for the given workspace until the operator quits.
 pub fn run(paths: Paths, store: Store) -> io::Result<()> {
-    if !io::stdout().is_terminal() {
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other(
             "the terminal interface requires an interactive terminal",
         ));
     }
-    let scanner = paths.load_scanner_config();
+    let scanner = paths.load_scanner_config().map_err(io::Error::other)?;
     let mut app = App::new(paths, store, scanner).map_err(io::Error::other)?;
 
-    let mut terminal = ratatui::try_init()?;
     let _guard = TerminalGuard;
+    let mut terminal = ratatui::try_init()?;
     let mut pending: Option<Receiver<ScanOutcome>> = None;
 
     while !app.should_quit {

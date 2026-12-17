@@ -469,21 +469,29 @@ impl App {
                 self.notice = None;
                 self.screen = Screen::NewConvenio;
             }
-            KeyCode::Char('r') => self.reload_convenios(),
+            KeyCode::Char('r') => {
+                let _ = self.reload_convenios();
+            }
             KeyCode::Enter => self.select_convenio(),
             _ => {}
         }
     }
 
-    pub fn reload_convenios(&mut self) {
+    /// Reloads the convenio list; returns `false` (after showing the error
+    /// screen) when the catalog could not be read.
+    pub fn reload_convenios(&mut self) -> bool {
         match self.store.list_convenios() {
             Ok(convenios) => {
                 self.convenios = convenios;
                 self.convenio_cursor = self
                     .convenio_cursor
                     .min(self.convenios.len().saturating_sub(1));
+                true
             }
-            Err(error) => self.show_error(describe_error(&error), Screen::Convenios),
+            Err(error) => {
+                self.show_error(describe_error(&error), Screen::Convenios);
+                false
+            }
         }
     }
 
@@ -538,7 +546,9 @@ impl App {
         });
         match created {
             Ok(id) => {
-                self.reload_convenios();
+                if !self.reload_convenios() {
+                    return;
+                }
                 if let Some(index) = self.convenios.iter().position(|item| item.id == id) {
                     self.convenio_cursor = index;
                 }
@@ -554,6 +564,7 @@ impl App {
         match key.code {
             KeyCode::Esc => {
                 self.notice = None;
+                self.convenio = None;
                 self.screen = Screen::Convenios;
             }
             KeyCode::Enter => return self.start_scan(),
