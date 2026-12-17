@@ -395,7 +395,7 @@ mod tests {
 
     #[test]
     fn links_between_synthetic_documents() {
-        let municipality = "11.222.333/0001-81";
+        let municipality = crate::ocr::test_support::cnpj_from_base("112223330001");
         let documents = vec![
             doc(
                 "nota_liquidacao",
@@ -404,7 +404,7 @@ mod tests {
                     ("empenho", "100-1/2026"),
                     ("documento_fiscal_numero", "55"),
                     ("valor_liquido", "990.00"),
-                    ("cnpj", municipality),
+                    ("cnpj", municipality.as_str()),
                 ],
             ),
             doc("nota_empenho", &[("numero", "100-1/2026")]),

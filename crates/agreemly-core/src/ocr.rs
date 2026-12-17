@@ -310,6 +310,27 @@ impl OcrEngine for PpOcrEngine {
 
 #[cfg(test)]
 pub(crate) mod test_support {
+    /// Computes a fictitious formatted CNPJ from a 12-digit base
+    /// (mirrors the Python test helper; values are generated at runtime
+    /// and never appear as literals in the source tree).
+    pub(crate) fn cnpj_from_base(base12: &str) -> String {
+        let mut digits: Vec<u32> = base12.chars().filter_map(|ch| ch.to_digit(10)).collect();
+        for weights in [
+            vec![5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2],
+            vec![6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2],
+        ] {
+            let total: u32 = digits
+                .iter()
+                .zip(weights.iter())
+                .map(|(digit, weight)| digit * weight)
+                .sum();
+            let remainder = total % 11;
+            digits.push(if remainder < 2 { 0 } else { 11 - remainder });
+        }
+        let joined: String = digits.iter().map(|d| d.to_string()).collect();
+        crate::extract::format_cnpj(&joined)
+    }
+
     /// Builds a minimal one-page PDF drawing each line with Helvetica.
     /// Test-only helper for synthetic fixtures.
     pub(crate) fn minimal_pdf(lines: &[&str]) -> Vec<u8> {

@@ -517,7 +517,7 @@ pub fn cnpj_is_valid(value: &str) -> bool {
     check(12, 5) == digits[12] && check(13, 6) == digits[13]
 }
 
-fn format_cnpj(digits: &str) -> String {
+pub(crate) fn format_cnpj(digits: &str) -> String {
     format!(
         "{}.{}.{}/{}-{}",
         &digits[0..2],
