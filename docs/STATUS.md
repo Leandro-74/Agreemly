@@ -4,9 +4,9 @@ Living state file. Rewrite at the end of each session; do not append logs.
 
 ## Current state
 
-- Branch `beta` (from `9b55f9e`): Rust rewrite in progress, tracked by issue
-  #1. The Python application on `main` is frozen and remains the reference
-  build until the beta is validated and merged.
+- Branch `main`: the Rust rewrite (developed on `beta` from `9b55f9e`) was
+  merged into `main` at `c6b842f` (fast-forward) after the pre-merge
+  review rounds, replacing the former Python application (issue #1).
 - Rust workspace (`crates/agreemly-core`, `crates/agreemly-cli`,
   `crates/agreemly-tui`) links the
   StepBrother crates by Git tag `v0.1.1` for eSCL scanning; the StepBrother
@@ -19,9 +19,9 @@ Living state file. Rewrite at the end of each session; do not append logs.
   Rust CI job (fmt, clippy, test) on Ubuntu and Windows, and the ratatui
   interface (`agreemly tui`): convenio select/create, per-type document
   form, background scan, review/confirm-edit step and result screen,
-  backed by the core `prepare_scan`/`confirm_scan` split. The Python
-  application, tests and packaging were removed on this branch
-  (`490c380`); `main` still holds the Python reference until the merge.
+  backed by the core `prepare_scan`/`confirm_scan` split. The former
+  Python application, tests and packaging were removed on the beta
+  branch (`490c380`) and replaced on `main` by the merge at `c6b842f`.
 - Text-first extraction (issue #2, closed): recognition engines return
   text per page (`OcrEngine::recognize`) and `extract.rs` proposes
   normalized fields per document type (label search plus BRL/date/CNPJ/
@@ -60,20 +60,21 @@ Living state file. Rewrite at the end of each session; do not append logs.
 
 | System | Commit | Checks run | Result |
 | --- | --- | --- | --- |
-| Windows (this machine) | `942920c` (beta) | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `--features ocr` variants (exit 0), `cargo test --workspace` (53 passed: CLI 2, core 38, TUI 13), `cargo test -p agreemly-core --features ocr` (28 passed, 1 ignored smoke), `bash scripts/check_privacy.sh` (exit 0). GitHub CI run 50074524803 passed the Rust-only jobs (including the `--features ocr` steps) on `windows-latest` and `ubuntu-latest` at `942920c` (first attempt, run 50074234171, failed only the privacy check on a literal formatted fictitious CNPJ in a test, fixed in `942920c`) | Pass on 2026-12-17 (local + GitHub CI) |
+| Windows (this machine) | `c6b842f` (main) | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `--features ocr` variants for core/CLI/TUI (exit 0), `cargo test --workspace` (69 passed: CLI 2, core 54, TUI 13), `bash scripts/check_privacy.sh` (exit 0); release builds verified (`agreemly`/`agreemly-tui`, default and `--features ocr`, project icon embedded on Windows). GitHub CI passed at `942920c` (run 50074524803, beta), at `ecb6b6e` (run 50093038435, beta) and at `c6b842f` on `main` (run 50096859032), each on `windows-latest` and `ubuntu-latest` including the `--features ocr` steps | Pass on 2026-12-17 (local + GitHub CI) |
 | Windows + physical scanner | `1a86c70` (beta) | Brother DCP-T820DW via eSCL in a temp workspace (fictitious convenio): `doctor` discovery; CLI `scan add --source adf` (200 DPI, 2 pages, filed `aprovado`); CLI `--source platen` (1 page, filed `aprovado`); TUI in Windows Terminal: convenio select, form, background ADF scan of a blank page, review, confirm (`aprovado`), quit with terminal restored. Filed PDFs and catalog rows verified on disk/SQLite (3 documents). No device address or serial recorded here | Pass on 2026-12-17 (physical scan + real terminal; duplex ADF and non-blank TUI scan unverified) |
 | Windows + OCR calibration | `8313475` (beta) | Ignored PP-OCR smoke test with dev-only local models (outside the repo; hashes verified against the oar-ocr registry) on a real scanned JPEG; CLI `--features ocr` ADF scan (300 DPI) of an operator-supplied real empenho page with `[ocr]` models configured and no operator fields: numero/data/valor/cnpj all proposed from the `ppocr` source, validation passed, filed `aprovado`. Extracted values were not printed into committed artifacts | Pass on 2026-12-17 (one layout calibrated; values not manually eyeballed) |
-| Linux | `942920c` (beta) | GitHub CI run 50074524803: Rust-only job (privacy check, fmt, clippy `-D warnings`, test, plus `--features ocr` clippy/test) on `ubuntu-latest` | Pass on 2026-12-17 (GitHub; not run locally) |
-| Python (removed on beta) | `490c380` | Removed from `beta` (app, tests, packaging, lockfile). Last verified on `main` by GitHub CI run 46683722475 (2026-12-01); never run locally on this machine (`uv` missing, system Python 3.11) | **Removed from beta** |
+| Linux | `c6b842f` (main) | GitHub CI run 50096859032: Rust-only job (privacy check, fmt, clippy `-D warnings`, test, plus `--features ocr` clippy/test for core/CLI/TUI) on `ubuntu-latest` | Pass on 2026-12-17 (GitHub; not run locally) |
+| Python (former main) | `9b55f9e` | Replaced on `main` by the Rust merge at `c6b842f` (app, tests, packaging, lockfile removed). Last verified on the former `main` by GitHub CI run 46683722475 (2026-12-01); never run locally on this machine (`uv` missing, system Python 3.11) | **Removed from main** |
 
 ## Work in progress / next steps
 
-- Issue #1 (this rewrite): run the pre-merge review battery
-  (read-only review subagents plus the full test battery, triage and
-  fix confirmed findings), then merge `beta` into `main`. Main-path
-  physical scanning (ADF simplex/flatbed), real-terminal TUI use and
-  one-layout OCR calibration were validated on 2026-12-17; remaining
-  manual checks are listed under gaps. Interface/flow refinement
+- Issue #1 (this rewrite) is complete: the beta branch passed four
+  pre-merge review rounds (all confirmed Blockers/Majors fixed,
+  remaining Minors/Nits fixed or filed as follow-ups #5–#7) and merged
+  into `main` at `c6b842f`. Main-path physical scanning (ADF
+  simplex/flatbed), real-terminal TUI use and one-layout OCR
+  calibration were validated on 2026-12-17; remaining manual checks
+  are listed under gaps. Interface/flow refinement
   (TUI block review queue, PDF intake in the TUI) is deferred to
   post-merge iterations by decision.
 - Issue #2 (PDF text-layer extraction and intake) is closed:
@@ -85,14 +86,16 @@ Living state file. Rewrite at the end of each session; do not append logs.
   synthetic 3-document block and on a real scanned blank-page PDF
   (embedded-image OCR path) both filed segments with links;
   classification/segmentation calibration is synthetic-fixture based.
-- Keep `main` and its CI jobs untouched while `beta` matures.
+- Follow-ups: #5 (page rendering for scanned-image PDFs), #6 (TUI
+  block review queue and PDF intake), #7 (post-merge hardening:
+  TUI OCR engine caching, OCR field-confidence scaling, optional
+  extractor parity fields, exact toolchain pinning evaluation).
+- Development continues on `main`; the merged `beta` branch was deleted.
 
 ## Blockers and gaps
 
 - Physical scanning is verified for ADF simplex and flatbed on one
   Brother model; ADF duplex is verified only through fake backends.
-- Python removal is beta-only until the merge; `main` still ships the
-  Python application and its CI.
 - Scanned-page OCR requires the optional `ocr` build feature plus
   local models; without them, scan flows return no text and intake
   relies on operator-confirmed fields. OCR quality is calibrated for
