@@ -8,7 +8,7 @@ use std::time::Duration;
 use agreemly_core::intake::{PreparedScan, prepare_scan};
 use agreemly_core::scan::StepBrotherScanner;
 use agreemly_core::store::Store;
-use agreemly_core::{CoreError, Paths, UnavailableOcr};
+use agreemly_core::{CoreError, OcrEngine, Paths, UnavailableOcr};
 use crossterm::event::{self, Event};
 
 use crate::app::{App, ScanJob};
@@ -37,18 +37,33 @@ fn spawn_scan(paths: Paths, store: Store, job: ScanJob) -> Receiver<ScanOutcome>
             .build()
             .map_err(CoreError::Io)
             .and_then(|runtime| {
+                let ocr = scan_ocr_engine(&paths)?;
                 let scanner = StepBrotherScanner::new(job.device_url);
                 runtime.block_on(prepare_scan(
                     &paths,
                     &store,
                     &scanner,
-                    &UnavailableOcr,
+                    ocr.as_ref(),
                     job.request,
                 ))
             });
         let _ = sender.send(outcome);
     });
     receiver
+}
+
+/// Picks the scanned-page OCR engine: PP-OCR when the `ocr` feature is
+/// enabled and `[ocr] model_dir` is configured, otherwise the
+/// placeholder (no proposals). A configured-but-broken model directory
+/// is an error, never a silent fallback.
+fn scan_ocr_engine(paths: &Paths) -> agreemly_core::Result<Box<dyn OcrEngine>> {
+    #[cfg(feature = "ocr")]
+    if let Some(model_dir) = paths.load_ocr_config().model_dir {
+        return Ok(Box::new(agreemly_core::PpOcrEngine::new(&model_dir)?));
+    }
+    #[cfg(not(feature = "ocr"))]
+    let _ = paths;
+    Ok(Box::new(UnavailableOcr))
 }
 
 /// Opens the interface for the given workspace until the operator quits.

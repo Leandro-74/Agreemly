@@ -27,7 +27,12 @@ All notable changes to this project are documented here, following
   currency) from that text; `scan add --pdf` ingests an existing PDF
   file through the same prepare/confirm flow without modifying the
   original, and NFe access-key check digits join CNPJ validation.
-  Scanned-page OCR (PP-OCR) and block segmentation remain follow-ups.
+  Block segmentation remains a follow-up.
+- Scanned-page PP-OCR (issue #3) behind the default-off `ocr` feature:
+  local PP-OCRv6 models configured via `[ocr] model_dir` (never
+  downloaded at runtime), rotation retry mirroring the Python engine,
+  used by `scan add` and the terminal interface scan flow when
+  configured. The default build is unchanged.
 
 ### Removed
 
