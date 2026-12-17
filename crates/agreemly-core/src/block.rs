@@ -24,7 +24,10 @@ use sha2::{Digest, Sha256};
 use crate::catalog::get_type;
 use crate::classify::{PageClassification, classify_page};
 use crate::extract::{extract_fields, nfe_key_digits};
-use crate::intake::{PreparedScan, confirm_scan, ensure_type_and_convenio, invalid_fields};
+use crate::intake::{
+    AUTO_APPROVE_MIN_CONFIDENCE, PreparedScan, confirm_scan, ensure_type_and_convenio,
+    invalid_fields,
+};
 use crate::link::{LinkDocument, LinkProposal, build_links};
 use crate::ocr::{FieldInput, OcrEngine, RecognizedPage, TextLayerOcr};
 use crate::paths::Paths;
@@ -221,7 +224,7 @@ fn build_proposals(
         let status = if doc_type.beta
             || !missing_required.is_empty()
             || !invalid.is_empty()
-            || segment.confidence < 0.88
+            || segment.confidence < AUTO_APPROVE_MIN_CONFIDENCE
         {
             "revisar".to_owned()
         } else {
@@ -430,6 +433,7 @@ pub fn confirm_block(
             page_count: proposal.page_numbers.len(),
             proposals: proposal.fields.clone(),
             ocr_name: prepared.engine_name.clone(),
+            proposal_confidence: proposal.confidence,
         };
         let result = confirm_scan(store, &prepared_scan, Vec::new())?;
         document_ids.push(result.document_id);

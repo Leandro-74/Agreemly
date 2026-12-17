@@ -23,6 +23,10 @@ use crate::{CoreError, Result};
 pub const STATUS_APPROVED: &str = "aprovado";
 pub const STATUS_REVIEW: &str = "revisar";
 
+/// Minimum proposal (classification) confidence for auto-approval;
+/// mirrors the Python review auto-approve threshold.
+pub(crate) const AUTO_APPROVE_MIN_CONFIDENCE: f64 = 0.88;
+
 /// One manual "add document" operation.
 #[derive(Debug, Clone)]
 pub struct IntakeRequest {
@@ -123,6 +127,10 @@ pub struct PreparedScan {
     pub proposals: Vec<FieldInput>,
     /// Identifier of the OCR engine that produced the proposals.
     pub ocr_name: String,
+    /// Proposal (classification) confidence gating auto-approval:
+    /// 1.0 for operator-driven scan/PDF flows, the segment confidence
+    /// for block segments.
+    pub proposal_confidence: f64,
 }
 
 impl PreparedScan {
@@ -171,6 +179,7 @@ pub async fn prepare_scan(
         page_count,
         proposals: merge_fields(extraction, request.user_fields),
         ocr_name: ocr.name().to_owned(),
+        proposal_confidence: 1.0,
     })
 }
 
@@ -238,6 +247,7 @@ pub async fn prepare_pdf(
         source_path,
         proposals: merge_fields(extraction, request.user_fields),
         ocr_name: ocr.name().to_owned(),
+        proposal_confidence: 1.0,
     })
 }
 
@@ -332,7 +342,11 @@ pub fn confirm_scan(
         .map(|name| (*name).to_owned())
         .collect();
     let invalid_fields = invalid_fields(&fields);
-    let status = if doc_type.beta || !missing_required.is_empty() || !invalid_fields.is_empty() {
+    let status = if doc_type.beta
+        || !missing_required.is_empty()
+        || !invalid_fields.is_empty()
+        || prepared.proposal_confidence < AUTO_APPROVE_MIN_CONFIDENCE
+    {
         STATUS_REVIEW.to_owned()
     } else {
         STATUS_APPROVED.to_owned()
@@ -740,6 +754,37 @@ mod tests {
             result.invalid_fields
         );
         assert!(result.file_path.is_file());
+    }
+
+    #[tokio::test]
+    async fn low_proposal_confidence_stays_in_review() {
+        let (_dir, paths, store, convenio_id) = setup();
+        let scanner = FakeScanner {
+            pages: vec![ScannedPage {
+                bytes: minimal_jpeg(100, 140, 1),
+                content_type: "image/jpeg".to_owned(),
+            }],
+        };
+        let mut prepared = prepare_scan(
+            &paths,
+            &store,
+            &scanner,
+            &FakeOcr,
+            request(
+                convenio_id,
+                vec![
+                    FieldInput::user("data", "05/01/2099"),
+                    FieldInput::user("numero", "0007-1-2099"),
+                ],
+            ),
+        )
+        .await
+        .expect("prepare");
+        prepared.proposal_confidence = 0.45;
+        let result = confirm_scan(&store, &prepared, Vec::new()).expect("confirm");
+        assert_eq!(result.status, STATUS_REVIEW);
+        assert!(result.missing_required.is_empty());
+        assert!(result.invalid_fields.is_empty());
     }
 
     #[test]

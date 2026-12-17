@@ -94,6 +94,7 @@ fn prepared_scan(paths: &Paths, job: &ScanJob, proposals: Vec<FieldInput>) -> Pr
         page_count: 2,
         proposals,
         ocr_name: "fake".to_owned(),
+        proposal_confidence: 1.0,
     }
 }
 
