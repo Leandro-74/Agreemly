@@ -19,7 +19,11 @@ jobs:
       - name: Privacy check
         run: bash scripts/check_privacy.sh
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
-      - run: cargo clippy -p agreemly-core --features ocr --all-targets -- -D warnings
-      - run: cargo test -p agreemly-core --features ocr
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo clippy -p agreemly-core --features ocr --all-targets --locked -- -D warnings
+      - run: cargo test -p agreemly-core --features ocr --locked
+      - run: cargo clippy -p agreemly-cli --features ocr --all-targets --locked -- -D warnings
+      - run: cargo test -p agreemly-cli --features ocr --locked
+      - run: cargo clippy -p agreemly-tui --features ocr --all-targets --locked -- -D warnings
+      - run: cargo test -p agreemly-tui --features ocr --locked

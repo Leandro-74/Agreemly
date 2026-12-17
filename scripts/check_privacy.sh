@@ -19,8 +19,8 @@ is_listed() {
     esac
 }
 
-doc_exts=" pdf png jpg jpeg tif tiff bmp webp db sqlite sqlite3 onnx "
-text_exts=" py rs md toml txt yaml yml json sql ps1 sh "
+doc_exts=" pdf png jpg jpeg tif tiff bmp webp db sqlite sqlite3 onnx exe msi dll zip 7z tar gz dmg pkg deb rpm "
+text_exts=" py rs md toml txt yaml yml json sql ps1 sh example "
 sensitive_dirs=" samples workspace data originals exports cache logs models "
 
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -33,7 +33,7 @@ fi
 
 cnpj_re='\b[0-9]{2}\.[0-9]{3}\.[0-9]{3}/[0-9]{4}-[0-9]{2}\b'
 cpf_re='\b[0-9]{3}\.[0-9]{3}\.[0-9]{3}-[0-9]{2}\b'
-network_re='reqwest|ureq|TcpListener|UdpSocket'
+network_re='reqwest|ureq|TcpStream|TcpListener|UdpSocket|hyper|isahc'
 
 for rel in "${files[@]}"; do
     [ -n "$rel" ] || continue
@@ -45,13 +45,24 @@ for rel in "${files[@]}"; do
         continue
     fi
 
+    # Secrets files must never be tracked (only .env.example may, and
+    # it is content-scanned below like any other text file).
+    case "$rel" in
+        .env|.env.*)
+            if [ "$rel" != ".env.example" ]; then
+                fail "tracked env file: $rel"
+                continue
+            fi
+            ;;
+    esac
+
     case "$rel" in
         *.*) ext="$(printf '%s' "${rel##*.}" | tr '[:upper:]' '[:lower:]')" ;;
         *) ext="" ;;
     esac
 
     if is_listed "$doc_exts" "$ext"; then
-        fail "tracked binary document: $rel"
+        fail "tracked binary file: $rel"
         continue
     fi
     is_listed "$text_exts" "$ext" || continue
@@ -60,10 +71,6 @@ for rel in "${files[@]}"; do
         iconv -f UTF-8 -t UTF-8 "$rel" >/dev/null 2>&1 \
             || fail "non UTF-8 text file: $rel"
     fi
-
-    case "/$rel" in
-        */tests/*) continue ;;
-    esac
 
     grep -Eq "$cnpj_re" "$rel" && fail "CNPJ-like value in $rel"
     grep -Eq "$cpf_re" "$rel" && fail "CPF-like value in $rel"

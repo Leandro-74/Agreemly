@@ -25,6 +25,19 @@ models/
 *.sqlite
 *.sqlite3
 
+# Installers, archives and binaries must never be committed
+*.exe
+*.msi
+*.dll
+*.zip
+*.7z
+*.tar
+*.gz
+*.dmg
+*.pkg
+*.deb
+*.rpm
+
 # Documents and images must never be committed
 *.pdf
 *.png
