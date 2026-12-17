@@ -24,9 +24,19 @@ use crate::ocr::{FieldInput, RecognizedPage};
 /// Lowercases text and folds Latin-1 accented letters to ASCII, so PT-BR
 /// labels match regardless of accents (`"Liquidação"` -> `"liquidacao"`).
 pub(crate) fn normalize(text: &str) -> String {
+    normalize_with_map(text).0
+}
+
+/// Like [`normalize`], plus for every normalized character the index
+/// (in chars) of the original character that produced it. Collapsed
+/// blanks and dropped combining marks make normalized and original
+/// indices diverge; label search uses this map to slice the original
+/// line at the exact corresponding position.
+pub(crate) fn normalize_with_map(text: &str) -> (String, Vec<usize>) {
     let mut out = String::with_capacity(text.len());
+    let mut map: Vec<usize> = Vec::new();
     let mut in_blank = false;
-    for ch in text.chars() {
+    for (orig_index, ch) in text.chars().enumerate() {
         // Combining diacritical marks (NFD text) are dropped, like
         // Python's NFKD + combining-char removal.
         if ('\u{0300}'..='\u{036f}').contains(&ch) {
@@ -56,6 +66,7 @@ pub(crate) fn normalize(text: &str) -> String {
                 if lowered == '\n' {
                     in_blank = false;
                     out.push('\n');
+                    map.push(orig_index);
                     continue;
                 }
                 let blank = lowered == ' ' || lowered == '\t';
@@ -64,10 +75,11 @@ pub(crate) fn normalize(text: &str) -> String {
                 }
                 in_blank = blank;
                 out.push(lowered);
+                map.push(orig_index);
             }
         }
     }
-    out
+    (out, map)
 }
 
 /// Trims and collapses whitespace; drops leading separators like the
@@ -92,7 +104,10 @@ pub(crate) fn parse_brl(raw: &str) -> Option<String> {
         .filter(|ch| ch.is_ascii_digit() || matches!(ch, ',' | '.' | '-'))
         .collect();
     let negative = filtered.starts_with('-');
-    let body = filtered.replace('-', "");
+    let body = filtered.strip_prefix('-').unwrap_or(&filtered);
+    if body.contains('-') {
+        return None;
+    }
     if body.is_empty() || !body.chars().any(|ch| ch.is_ascii_digit()) {
         return None;
     }
@@ -771,16 +786,25 @@ struct PageView {
     source: String,
     lines: Vec<String>,
     norm_lines: Vec<String>,
+    /// Per line: normalized char index -> original char index.
+    norm_maps: Vec<Vec<usize>>,
 }
 
 impl PageView {
     fn new(page: &RecognizedPage) -> Self {
         let lines: Vec<String> = page.text.lines().map(ToOwned::to_owned).collect();
-        let norm_lines = lines.iter().map(|line| normalize(line)).collect();
+        let mut norm_lines = Vec::with_capacity(lines.len());
+        let mut norm_maps = Vec::with_capacity(lines.len());
+        for line in &lines {
+            let (normalized, map) = normalize_with_map(line);
+            norm_lines.push(normalized);
+            norm_maps.push(map);
+        }
         Self {
             source: page.source.clone(),
             lines,
             norm_lines,
+            norm_maps,
         }
     }
 
@@ -853,11 +877,16 @@ fn kind_find(kind: Kind, norm_candidate: &str, orig_candidate: &str) -> Option<S
                         while j > 0 && chars[j - 1] == ' ' {
                             j -= 1;
                         }
-                        let marked = j > 0
+                        let prev_ok = j > 0
                             && (chars[j - 1] == 'n'
-                                || chars[j - 1] == ':'
+                                || chars[j - 1] == '°'
                                 || (chars[j - 1] == 'o' && j > 1 && chars[j - 2] == 'n'));
-                        if marked {
+                        let colon_ok = j > 0 && chars[j - 1] == ':';
+                        // A colon-introduced 1-2 digit run followed by
+                        // `/` is a date, not a document number.
+                        let colon_is_date =
+                            colon_ok && len <= 2 && chars.get(i + len) == Some(&'/');
+                        if prev_ok || (colon_ok && !colon_is_date) {
                             return Some(collect(&chars, i, i + len));
                         }
                     }
@@ -905,12 +934,17 @@ fn labeled_field(
                 };
                 let label_end = pos + label.len();
                 let remainder = &norm_line[label_end..];
-                // Map the label end back to the original line by char
-                // index (accent folding is char-for-char here), so
-                // text/contract values keep their original casing.
+                // Map the label end back to the original line through
+                // the normalization index map (whitespace collapsing
+                // and dropped combining marks make raw char counts
+                // diverge), so text/contract values keep their
+                // original casing and exact starting position.
                 let label_end_chars = norm_line[..label_end].chars().count();
-                let orig_remainder: String =
-                    view.lines[index].chars().skip(label_end_chars).collect();
+                let orig_start = view.norm_maps[index]
+                    .get(label_end_chars)
+                    .copied()
+                    .unwrap_or_else(|| view.lines[index].chars().count());
+                let orig_remainder: String = view.lines[index].chars().skip(orig_start).collect();
                 let same_line_orig = match kind {
                     Kind::TextLine | Kind::ContractRef => orig_remainder.as_str(),
                     _ => remainder,
@@ -2228,6 +2262,14 @@ mod tests {
         assert_eq!(value(&fields, "numero"), Some("000000055"));
         assert_eq!(value(&fields, "data_emissao"), Some("2026-01-15"));
         assert_eq!(value(&fields, "valor_total"), Some("1000.00"));
+    }
+
+    #[test]
+    fn labeled_text_survives_leading_and_repeated_spaces() {
+        let text = "  NOTA DE EMPENHO\n100-1/2026\nData de Emissao:\n05/01/2026\n\
+            VALOR DESTE EMPENHO:\n1.000,00\n  Credor:   FORNECEDOR TESTE LTDA";
+        let fields = extract_fields("nota_empenho", &[page(text)]);
+        assert_eq!(value(&fields, "credor"), Some("FORNECEDOR TESTE LTDA"));
     }
 
     #[test]

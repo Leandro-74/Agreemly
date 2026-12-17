@@ -289,12 +289,33 @@ pub async fn prepare_block(
         let stored_pages = store.list_pages(existing.id)?;
         // Pages first recognized without OCR stay empty forever if
         // reused blindly; re-recognize them when an engine is now
-        // available instead of serving the stale empty texts.
-        let needs_ocr = ocr.is_some()
-            && stored_pages
-                .iter()
-                .any(|page| !page.has_text_layer && page.text.trim().is_empty());
+        // available — but only pages OCR could actually attempt
+        // (embedded images present, this engine not yet tried) and
+        // never once the block was confirmed (deleting it would
+        // cascade away filed-document provenance).
+        let already_confirmed = {
+            let mut confirmed = false;
+            for page in &stored_pages {
+                if store.document_id_for_page(page.id)?.is_some() {
+                    confirmed = true;
+                    break;
+                }
+            }
+            confirmed
+        };
+        let needs_ocr = !already_confirmed
+            && ocr.is_some_and(|engine| {
+                stored_pages.iter().any(|page| {
+                    !page.has_text_layer
+                        && page.text.trim().is_empty()
+                        && page.image_count > 0
+                        && page.source != engine.name()
+                })
+            });
         if existing.status == "processado" && !needs_ocr {
+            if !original_path.is_file() {
+                fs::copy(pdf_path, &original_path)?;
+            }
             let recognized: Vec<RecognizedPage> = stored_pages
                 .iter()
                 .map(|page| RecognizedPage {
@@ -456,7 +477,8 @@ pub fn confirm_block(
     for proposal in prepared.proposals.iter() {
         // Validate the segment type up front (classify only emits
         // catalog ids, but keep the confirm path total).
-        ensure_type_and_convenio(store, &proposal.type_id, convenio_id)?;
+        let (doc_type, _convenio) =
+            ensure_type_and_convenio(store, &proposal.type_id, convenio_id)?;
         let page_ids: Vec<i64> = proposal
             .page_numbers
             .iter()
@@ -478,14 +500,32 @@ pub fn confirm_block(
                         name: "block".to_owned(),
                         reason: "linked document is missing".to_owned(),
                     })?;
+            if existing.convenio_id != convenio_id {
+                return Err(CoreError::InvalidField {
+                    name: "block".to_owned(),
+                    reason: "block segment already filed into a different convenio".to_owned(),
+                });
+            }
+            let missing_required: Vec<String> = doc_type
+                .required_fields
+                .iter()
+                .filter(|name| {
+                    !existing
+                        .fields
+                        .iter()
+                        .any(|field| field.name == **name && !field.value.trim().is_empty())
+                })
+                .map(|name| (*name).to_owned())
+                .collect();
+            let resumed_invalid = invalid_fields(&existing.fields);
             document_ids.push(existing_id);
             results.push(crate::intake::IntakeResult {
                 document_id: existing.id,
                 file_path: PathBuf::from(existing.file_path),
                 status: existing.status,
                 fields: existing.fields,
-                missing_required: Vec::new(),
-                invalid_fields: Vec::new(),
+                missing_required,
+                invalid_fields: resumed_invalid,
                 page_count: proposal.page_numbers.len(),
             });
             continue;
@@ -502,6 +542,7 @@ pub fn confirm_block(
             proposals: proposal.fields.clone(),
             ocr_name: prepared.engine_name.clone(),
             proposal_confidence: proposal.confidence,
+            block_page_ids: page_ids.clone(),
         };
         let result = match confirm_scan(store, &prepared_scan, Vec::new()) {
             Ok(result) => result,
@@ -510,10 +551,6 @@ pub fn confirm_block(
                 return Err(error);
             }
         };
-        if let Err(error) = store.add_document_pages(result.document_id, &page_ids) {
-            let _ = prepared_scan.discard();
-            return Err(error);
-        }
         let _ = prepared_scan.discard();
         document_ids.push(result.document_id);
         results.push(result);

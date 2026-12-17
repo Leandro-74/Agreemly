@@ -22,18 +22,26 @@ pub struct Paths {
 
 impl Paths {
     /// Discovers locations from the environment and the platform defaults.
-    ///
-    /// Each root resolves independently: an explicit environment value
-    /// (absolutized) wins, and the platform Documents directory is
-    /// only consulted for roots that still need a default — so fully
-    /// explicit environments work even where no Documents directory
-    /// can be resolved.
     pub fn discover() -> Result<Self> {
-        let workspace = match env_root("AGREEMLY_WORKSPACE") {
+        Self::resolve(None, None)
+    }
+
+    /// Resolves each root independently: explicit override (CLI flag)
+    /// wins, then the environment variable, then the platform
+    /// Documents default (absolutized). The Documents directory is
+    /// only consulted for roots that still need a default, so mixed
+    /// flag/env combinations work even where no Documents directory
+    /// can be resolved.
+    pub fn resolve(
+        workspace_override: Option<PathBuf>,
+        convenios_override: Option<PathBuf>,
+    ) -> Result<Self> {
+        let workspace = match workspace_override.or_else(|| env_root("AGREEMLY_WORKSPACE")) {
             Some(path) => absolutize(path)?,
             None => documents_dir()?.join("Agreemly"),
         };
-        let convenios_root = match env_root("AGREEMLY_CONVENIOS_DIR") {
+        let convenios_root = match convenios_override.or_else(|| env_root("AGREEMLY_CONVENIOS_DIR"))
+        {
             Some(path) => absolutize(path)?,
             None => documents_dir()?.join("Convênios"),
         };
@@ -102,6 +110,11 @@ impl Paths {
     pub fn load_scanner_config(&self) -> Result<ScannerConfig> {
         let mut config = self.load_file_config()?.scanner.unwrap_or_default();
         config.apply_env_overrides()?;
+        if config.dpi == 0 {
+            return Err(CoreError::InvalidScannerSettings(
+                "scanner dpi must be greater than zero".to_owned(),
+            ));
+        }
         Ok(config)
     }
 

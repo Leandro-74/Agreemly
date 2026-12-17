@@ -71,7 +71,6 @@ fn digits_only(value: &str) -> String {
     value.chars().filter(|ch| ch.is_ascii_digit()).collect()
 }
 
-/// Parses a normalized currency field value to cents for comparison.
 /// Builds the typed identifiers of one document proposal.
 #[must_use]
 pub fn build_identifiers(type_id: &str, fields: &[FieldInput]) -> Vec<IdentifierValue> {

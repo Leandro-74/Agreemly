@@ -259,7 +259,7 @@ impl Store {
                 ),
             });
         }
-        if version == 0 && has_incompatible_legacy_schema(&connection)? {
+        if version < SCHEMA_VERSION && has_incompatible_legacy_schema(&connection)? {
             return Err(crate::CoreError::InvalidField {
                 name: "database".to_owned(),
                 reason:
@@ -391,6 +391,32 @@ impl Store {
         file_path: &str,
         fields: &[FieldInput],
     ) -> Result<i64> {
+        self.insert_document_with_pages(
+            convenio_id,
+            payment_id,
+            doc_type,
+            status,
+            file_path,
+            fields,
+            &[],
+        )
+    }
+
+    /// Like [`Self::insert_document`], also linking the document to
+    /// block pages (`document_page`) in the same transaction, so a
+    /// filed document can never exist without its provenance (or the
+    /// other way around) after a crash between calls.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_document_with_pages(
+        &self,
+        convenio_id: i64,
+        payment_id: Option<i64>,
+        doc_type: &str,
+        status: &str,
+        file_path: &str,
+        fields: &[FieldInput],
+        block_page_ids: &[i64],
+    ) -> Result<i64> {
         let mut connection = self.connect()?;
         let stamp = now();
         let transaction = connection.transaction()?;
@@ -412,6 +438,14 @@ impl Store {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or(file_path);
+        for (index, page_id) in block_page_ids.iter().enumerate() {
+            let position = i64::try_from(index + 1).unwrap_or(i64::MAX);
+            transaction.execute(
+                "INSERT OR IGNORE INTO document_page (document_id, block_page_id, position) \
+                 VALUES (?1, ?2, ?3)",
+                params![document_id, page_id, position],
+            )?;
+        }
         transaction.execute(
             "INSERT INTO audit (entity, entity_id, action, detail, created_at) VALUES ('document', ?1, 'saved', ?2, ?3)",
             params![document_id, detail, stamp],

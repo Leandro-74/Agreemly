@@ -137,6 +137,10 @@ pub struct PreparedScan {
     /// 1.0 for operator-driven scan/PDF flows, the segment confidence
     /// for block segments.
     pub proposal_confidence: f64,
+    /// Block page ids this document was segmented from (empty for
+    /// single-document scan/PDF flows); persisted transactionally
+    /// with the document row at confirm time.
+    pub block_page_ids: Vec<i64>,
 }
 
 impl PreparedScan {
@@ -173,7 +177,12 @@ pub async fn prepare_scan(
     let page_count = pages.len();
 
     let source_path = new_cache_source_path(paths)?;
-    fs::write(&source_path, &pdf_bytes)?;
+    if let Err(error) = fs::write(&source_path, &pdf_bytes) {
+        if let Some(dir) = source_path.parent() {
+            let _ = fs::remove_dir(dir);
+        }
+        return Err(error.into());
+    }
 
     let recognized = match ocr.recognize(&source_path, &pages).await {
         Ok(recognized) => recognized,
@@ -195,6 +204,7 @@ pub async fn prepare_scan(
         proposals: merge_fields(extraction, request.user_fields),
         ocr_name: ocr.name().to_owned(),
         proposal_confidence: 1.0,
+        block_page_ids: Vec::new(),
     })
 }
 
@@ -251,7 +261,13 @@ pub async fn prepare_pdf(
         )));
     }
     let source_path = new_cache_source_path(paths)?;
-    fs::copy(&request.pdf_path, &source_path)?;
+    if let Err(error) = fs::copy(&request.pdf_path, &source_path) {
+        let _ = fs::remove_file(&source_path);
+        if let Some(dir) = source_path.parent() {
+            let _ = fs::remove_dir(dir);
+        }
+        return Err(error.into());
+    }
     let recognized = match ocr.recognize(&source_path, &[]).await {
         Ok(recognized) => recognized,
         Err(error) => {
@@ -272,6 +288,7 @@ pub async fn prepare_pdf(
         proposals: merge_fields(extraction, request.user_fields),
         ocr_name: ocr.name().to_owned(),
         proposal_confidence: 1.0,
+        block_page_ids: Vec::new(),
     })
 }
 
@@ -366,6 +383,7 @@ pub(crate) fn invalid_fields(fields: &[FieldInput]) -> Vec<String> {
         "valor_retido",
         "valor_total",
         "valor_empenho",
+        "saldo",
         "retencao_inss",
         "retencao_irrf",
         "retencao_iss",
@@ -452,12 +470,13 @@ pub fn confirm_scan(
     ensure_convenio_tree(&convenio_folder)?;
     let target_dir = document_dir(&convenio_folder, doc_type);
     fs::create_dir_all(&target_dir)?;
-    let target = unique_path(&target_dir, &document_file_name(doc_type, &fields));
+    let target = unique_path(&target_dir, &document_file_name(doc_type, &fields))?;
     let temp = target.with_file_name(format!(
         ".{}.tmp",
         target.file_name().expect("file name").to_string_lossy()
     ));
     if let Err(error) = fs::write(&temp, &pdf_bytes) {
+        let _ = fs::remove_file(&temp);
         let _ = fs::remove_file(&target);
         return Err(error.into());
     }
@@ -466,13 +485,14 @@ pub fn confirm_scan(
         let _ = fs::remove_file(&target);
         return Err(error.into());
     }
-    let inserted = store.insert_document(
+    let inserted = store.insert_document_with_pages(
         convenio.id,
         payment_id,
         doc_type.id,
         &status,
         &target.to_string_lossy(),
         &fields,
+        &prepared.block_page_ids,
     );
     let document_id = match inserted {
         Ok(id) => id,

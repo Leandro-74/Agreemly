@@ -160,26 +160,11 @@ fn parse_fields(numero: Option<&str>, raw: &[String]) -> anyhow::Result<Vec<Fiel
     Ok(fields)
 }
 
-fn absolutize(path: &std::path::Path) -> anyhow::Result<PathBuf> {
-    Ok(std::path::absolute(path)?)
-}
-
 fn setup(cli: &Cli) -> anyhow::Result<(Paths, Store)> {
-    // With both roots explicit, skip platform discovery entirely
-    // (it can fail on machines without a resolvable Documents dir).
-    let paths = if let (Some(workspace), Some(convenios_dir)) = (&cli.workspace, &cli.convenios_dir)
-    {
-        Paths::with_roots(absolutize(workspace)?, absolutize(convenios_dir)?)
-    } else {
-        let mut paths = Paths::discover()?;
-        if let Some(workspace) = &cli.workspace {
-            paths.workspace = absolutize(workspace)?;
-        }
-        if let Some(convenios_dir) = &cli.convenios_dir {
-            paths.convenios_root = absolutize(convenios_dir)?;
-        }
-        paths
-    };
+    // Each root resolves independently (flag -> env -> default), so
+    // mixed flag/env combinations never require platform discovery
+    // for roots that are already explicit.
+    let paths = Paths::resolve(cli.workspace.clone(), cli.convenios_dir.clone())?;
     paths.ensure_workspace_dirs()?;
     let store = Store::new(&paths.db_path());
     store.initialize()?;

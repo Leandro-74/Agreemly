@@ -122,7 +122,7 @@ pub fn document_file_name(doc_type: &DocumentType, fields: &[FieldInput]) -> Str
 /// exists. The chosen name is reserved atomically with `create_new`
 /// (an empty placeholder the caller's rename replaces), so concurrent
 /// confirmations cannot pick the same target.
-pub fn unique_path(dir: &Path, file_name: &str) -> PathBuf {
+pub fn unique_path(dir: &Path, file_name: &str) -> Result<PathBuf> {
     let stem = Path::new(file_name)
         .file_stem()
         .and_then(|s| s.to_str())
@@ -139,12 +139,12 @@ pub fn unique_path(dir: &Path, file_name: &str) -> PathBuf {
             .create_new(true)
             .open(&candidate)
         {
-            Ok(_reserved) => return candidate,
+            Ok(_reserved) => return Ok(candidate),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 counter += 1;
                 candidate = dir.join(format!("{stem}-{counter}.{extension}"));
             }
-            Err(_) => return candidate,
+            Err(error) => return Err(error.into()),
         }
     }
 }
@@ -228,7 +228,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         fs::write(dir.path().join("a.pdf"), b"x").expect("write");
         assert_eq!(
-            unique_path(dir.path(), "a.pdf").file_name().expect("name"),
+            unique_path(dir.path(), "a.pdf")
+                .expect("unique path")
+                .file_name()
+                .expect("name"),
             "a-2.pdf"
         );
     }
