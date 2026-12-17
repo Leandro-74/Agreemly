@@ -4,10 +4,10 @@
 //! per page; [`crate::extract`] then proposes fields from that text. The
 //! intake flow treats extracted values as proposals: the operator
 //! confirms or edits them before anything is saved, so a weak engine can
-//! never silently invent a critical value. The Rust PP-OCR engine wiring
-//! (ONNX models, as used by the Python build) is a follow-up slice on
-//! this branch; until then [`UnavailableOcr`] reports no text and the
-//! confirmed operator input is what gets filed.
+//! never silently invent a critical value. Two engines exist:
+//! [`TextLayerOcr`] for born-digital PDFs, and `PpOcrEngine` behind the
+//! `ocr` feature for scanned page images (local PP-OCR models only,
+//! never downloaded at runtime). [`UnavailableOcr`] reports no text.
 
 use std::path::Path;
 
@@ -139,6 +139,175 @@ impl OcrEngine for TextLayerOcr {
     }
 }
 
+/// Detection model file expected inside an OCR `model_dir`.
+#[cfg(feature = "ocr")]
+pub const PPOCR_DET_MODEL: &str = "pp-ocrv6_small_det.onnx";
+/// Recognition model file expected inside an OCR `model_dir`.
+#[cfg(feature = "ocr")]
+pub const PPOCR_REC_MODEL: &str = "pp-ocrv6_small_rec.onnx";
+/// Character dictionary file expected inside an OCR `model_dir`.
+#[cfg(feature = "ocr")]
+pub const PPOCR_DICT: &str = "ppocrv6_dict.txt";
+
+/// Portuguese administrative keywords that raise a page's quality
+/// score; mirrors the Python RapidOCR rotation heuristic.
+#[cfg(feature = "ocr")]
+const OCR_KEYWORDS: &[&str] = &[
+    "nota",
+    "empenho",
+    "liquidacao",
+    "contrato",
+    "medicao",
+    "municipio",
+    "prefeitura",
+    "servico",
+    "valor",
+    "fornecimento",
+    "despesa",
+    "orcamentaria",
+    "fiscal",
+    "recibo",
+    "pagamento",
+    "convenio",
+    "emenda",
+    "parcela",
+];
+
+#[cfg(feature = "ocr")]
+fn ocr_quality(text: &str, confidence: f64) -> f64 {
+    let normalized = crate::extract::normalize(text);
+    let hits = OCR_KEYWORDS
+        .iter()
+        .filter(|keyword| normalized.contains(**keyword))
+        .count();
+    normalized.chars().count() as f64 * (0.5 + confidence) + hits as f64 * 400.0
+}
+
+#[cfg(feature = "ocr")]
+fn decode_rgb(bytes: &[u8]) -> Option<image::RgbImage> {
+    oar_ocr::utils::image::load_image_from_memory(bytes).ok()
+}
+
+#[cfg(feature = "ocr")]
+fn rotate_rgb(img: &image::RgbImage, angle: u32) -> image::RgbImage {
+    match angle {
+        90 => image::imageops::rotate90(img),
+        270 => image::imageops::rotate270(img),
+        _ => image::imageops::rotate180(img),
+    }
+}
+
+/// PP-OCR engine for scanned page images (feature `ocr`).
+///
+/// Models are local files inside one directory (see [`PPOCR_DET_MODEL`]
+/// and friends); constructing the engine fails loudly when any file is
+/// missing. Nothing is ever downloaded at runtime. Recognition runs
+/// synchronously on the calling thread, mirroring the Python engine.
+#[cfg(feature = "ocr")]
+#[derive(Debug)]
+pub struct PpOcrEngine {
+    engine: oar_ocr::oarocr::OAROCR,
+}
+
+#[cfg(feature = "ocr")]
+impl PpOcrEngine {
+    /// Builds the pipeline from the local models in `model_dir`.
+    pub fn new(model_dir: &Path) -> Result<Self> {
+        let det = model_dir.join(PPOCR_DET_MODEL);
+        let rec = model_dir.join(PPOCR_REC_MODEL);
+        let dict = model_dir.join(PPOCR_DICT);
+        let missing: Vec<String> = [
+            (PPOCR_DET_MODEL, &det),
+            (PPOCR_REC_MODEL, &rec),
+            (PPOCR_DICT, &dict),
+        ]
+        .into_iter()
+        .filter(|(_, path)| !path.is_file())
+        .map(|(name, _)| name.to_owned())
+        .collect();
+        if !missing.is_empty() {
+            return Err(CoreError::Ocr(format!(
+                "missing OCR model files in {}: {}",
+                model_dir.display(),
+                missing.join(", ")
+            )));
+        }
+        let engine = oar_ocr::oarocr::OAROCRBuilder::new(det, rec, dict)
+            .build()
+            .map_err(|error| CoreError::Ocr(error.to_string()))?;
+        Ok(Self { engine })
+    }
+
+    fn predict_text(&self, img: &image::RgbImage) -> (String, f64) {
+        let Ok(rows) = self.engine.predict_with_rows(vec![img.clone()]) else {
+            return (String::new(), 0.0);
+        };
+        let Some(first) = rows.first() else {
+            return (String::new(), 0.0);
+        };
+        let text = first.page.text_by_rows(&first.row_ids).unwrap_or_default();
+        let mut sum = 0.0_f64;
+        let mut count = 0_u32;
+        for region in first.page.recognized_text_regions() {
+            if let Some(confidence) = region.confidence {
+                sum += f64::from(confidence);
+                count += 1;
+            }
+        }
+        let confidence = if count > 0 {
+            sum / f64::from(count)
+        } else {
+            0.0
+        };
+        (text, confidence)
+    }
+
+    fn recognize_bytes(&self, bytes: &[u8]) -> (String, f64) {
+        let Some(base) = decode_rgb(bytes) else {
+            return (String::new(), 0.0);
+        };
+        let mut best = self.predict_text(&base);
+        let good_enough = best.1 >= 0.94 && best.0.trim().chars().count() >= 80;
+        if !good_enough {
+            for angle in [90, 270, 180] {
+                let candidate = self.predict_text(&rotate_rgb(&base, angle));
+                if ocr_quality(&candidate.0, candidate.1) > ocr_quality(&best.0, best.1) {
+                    best = candidate;
+                }
+            }
+        }
+        best
+    }
+}
+
+#[cfg(feature = "ocr")]
+#[async_trait]
+impl OcrEngine for PpOcrEngine {
+    async fn recognize(
+        &self,
+        _pdf_path: &Path,
+        pages: &[ScannedPage],
+    ) -> Result<Vec<RecognizedPage>> {
+        Ok(pages
+            .iter()
+            .enumerate()
+            .map(|(index, page)| {
+                let (text, confidence) = self.recognize_bytes(&page.bytes);
+                RecognizedPage {
+                    page_number: index + 1,
+                    text,
+                    confidence,
+                    source: "ppocr".to_owned(),
+                }
+            })
+            .collect())
+    }
+
+    fn name(&self) -> &str {
+        "ppocr"
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod test_support {
     /// Builds a minimal one-page PDF drawing each line with Helvetica.
@@ -247,5 +416,52 @@ mod tests {
             .await
             .expect_err("missing pdf must fail");
         assert!(matches!(error, CoreError::PdfText(_)), "{error:?}");
+    }
+
+    #[cfg(feature = "ocr")]
+    #[test]
+    fn ocr_quality_rewards_long_keyword_text() {
+        let plain = ocr_quality("xyz", 0.9);
+        let rich = ocr_quality("NOTA DE EMPENHO\nVALOR DO CONVENIO", 0.5);
+        assert!(rich > plain, "{rich} vs {plain}");
+    }
+
+    #[cfg(feature = "ocr")]
+    #[test]
+    fn ppocr_missing_models_is_an_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let error = PpOcrEngine::new(dir.path()).expect_err("missing models must fail");
+        assert!(matches!(error, CoreError::Ocr(_)), "{error:?}");
+        assert!(error.to_string().contains(PPOCR_DET_MODEL));
+    }
+
+    #[cfg(feature = "ocr")]
+    #[test]
+    fn decode_rgb_rejects_non_image_bytes() {
+        assert!(decode_rgb(b"not an image").is_none());
+    }
+
+    /// Dev-only smoke test: needs local models (`AGREEMLY_TEST_OCR_MODELS`)
+    /// and one scanned page image (`AGREEMLY_TEST_OCR_IMAGE`), both kept
+    /// outside the repository. Run with:
+    /// `cargo test --features ocr ppocr_smoke_with_local_models -- --ignored`
+    #[cfg(feature = "ocr")]
+    #[tokio::test]
+    #[ignore = "requires local PP-OCR models and image via env vars"]
+    async fn ppocr_smoke_with_local_models() {
+        let models = std::env::var("AGREEMLY_TEST_OCR_MODELS").expect("models dir env var");
+        let image = std::env::var("AGREEMLY_TEST_OCR_IMAGE").expect("image path env var");
+        let engine = PpOcrEngine::new(Path::new(&models)).expect("engine from local models");
+        let pages = vec![ScannedPage {
+            bytes: std::fs::read(&image).expect("read test image"),
+            content_type: "image/jpeg".to_owned(),
+        }];
+        let recognized = engine
+            .recognize(Path::new("unused.pdf"), &pages)
+            .await
+            .expect("recognize");
+        assert_eq!(recognized.len(), 1);
+        assert_eq!(recognized[0].source, "ppocr");
+        assert!((0.0..=1.0).contains(&recognized[0].confidence));
     }
 }

@@ -65,6 +65,20 @@ impl Paths {
         Ok(())
     }
 
+    /// Loads `[ocr]` settings; used only when the `ocr` feature and a
+    /// configured `model_dir` together enable the PP-OCR engine.
+    pub fn load_ocr_config(&self) -> OcrConfig {
+        let mut config = OcrConfig::default();
+        if let Ok(text) = fs::read_to_string(self.config_path())
+            && let Ok(parsed) = toml::from_str::<FileConfig>(&text)
+            && let Some(ocr) = parsed.ocr
+        {
+            config = ocr;
+        }
+        config.apply_env_overrides();
+        config
+    }
+
     pub fn load_scanner_config(&self) -> ScannerConfig {
         let mut config = ScannerConfig::default();
         if let Ok(text) = fs::read_to_string(self.config_path())
@@ -136,9 +150,30 @@ impl ScannerConfig {
     }
 }
 
+/// OCR settings persisted in `config.toml` under `[ocr]` and
+/// overridable by environment variables. Models are local files only;
+/// they are never downloaded at runtime.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct OcrConfig {
+    /// Directory holding the PP-OCR model files (`pp-ocrv6_small_det.onnx`,
+    /// `pp-ocrv6_small_rec.onnx`, `ppocrv6_dict.txt`). Unset disables the
+    /// scanned-page OCR engine.
+    #[serde(default)]
+    pub model_dir: Option<PathBuf>,
+}
+
+impl OcrConfig {
+    fn apply_env_overrides(&mut self) {
+        if let Ok(value) = env::var("AGREEMLY_OCR_MODEL_DIR") {
+            self.model_dir = Some(PathBuf::from(value));
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct FileConfig {
     scanner: Option<ScannerConfig>,
+    ocr: Option<OcrConfig>,
 }
 
 fn default_source() -> String {

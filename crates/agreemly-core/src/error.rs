@@ -23,6 +23,8 @@ pub enum CoreError {
     PdfAssembly(String),
     #[error("pdf text extraction failed: {0}")]
     PdfText(String),
+    #[error("ocr error: {0}")]
+    Ocr(String),
     #[error("invalid field {name}: {reason}")]
     InvalidField { name: String, reason: String },
 }

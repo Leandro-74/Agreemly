@@ -18,7 +18,7 @@ Core modules:
 - `filing.rs` — convenio folder-tree scaffold and operator file naming.
 - `paths.rs` — workspace and convenios roots, scanner configuration.
 - `scan.rs` — `ScannerBackend` trait and the StepBrother-backed production backend.
-- `ocr.rs` — `OcrEngine` trait (recognized text per page), field provenance (`FieldInput`), the PDF text-layer engine and the placeholder engine pending ONNX wiring.
+- `ocr.rs` — `OcrEngine` trait (recognized text per page), field provenance (`FieldInput`), the PDF text-layer engine, the placeholder engine, and the feature-gated PP-OCR engine (`PpOcrEngine`, `ocr` feature).
 - `extract.rs` — field extraction from recognized text: BRL/date/CNPJ/NFe-key parsers and per-type extractors ported from the Python pipeline.
 - `intake.rs` — `prepare_scan`/`prepare_pdf`/`confirm_scan` flow, validation and approval status.
 
@@ -46,7 +46,7 @@ SQLite is the source of truth. Schema v1 tables:
 - `field` (name, value, source, confidence)
 - `audit`
 
-Every field stores its value, source (`user`, `text-layer`, ...) and confidence; page/bounding-box provenance will be added when the OCR engine is wired. The source PDF is kept immutable in the workspace scan cache. Filed PDFs in the convenio tree are the operator deliverable.
+Every field stores its value, source (`user`, `text-layer`, `ppocr`, ...) and confidence; page/bounding-box provenance will be added when the OCR engine is wired. The source PDF is kept immutable in the workspace scan cache. Filed PDFs in the convenio tree are the operator deliverable.
 
 ## Precision policy
 
@@ -57,7 +57,7 @@ Every field stores its value, source (`user`, `text-layer`, ...) and confidence;
 
 ## OCR
 
-Recognition sits behind the `OcrEngine` trait in `core`: an engine returns recognized text per page and `extract.rs` proposes fields from it. The text-layer engine reads embedded PDF text (pages with at least 40 non-whitespace characters, confidence 1.0, source `text-layer`); scanned pages currently recognize to nothing. The ONNX PP-OCR wiring is pending (issue #2 follow-up): when wired, models will be local files from the workspace/build, never downloaded at runtime and never committed.
+Recognition sits behind the `OcrEngine` trait in `core`: an engine returns recognized text per page and `extract.rs` proposes fields from it. The text-layer engine reads embedded PDF text (pages with at least 40 non-whitespace characters, confidence 1.0, source `text-layer`). The PP-OCR engine (`PpOcrEngine`, behind the default-off `ocr` feature, `oar-ocr` over ONNX Runtime) recognizes scanned page images with local PP-OCRv6 models from the configured `[ocr] model_dir` (source `ppocr`, rotation retry like the Python engine); models are never downloaded at runtime and never committed, and the default build needs neither the feature nor the models. The placeholder engine remains the fallback when no OCR is configured.
 
 ## Privacy boundary
 

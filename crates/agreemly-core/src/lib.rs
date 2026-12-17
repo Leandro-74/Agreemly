@@ -15,5 +15,7 @@ pub mod scan;
 pub mod store;
 
 pub use error::{CoreError, Result};
+#[cfg(feature = "ocr")]
+pub use ocr::PpOcrEngine;
 pub use ocr::{FieldInput, OcrEngine, RecognizedPage, TextLayerOcr, UnavailableOcr};
-pub use paths::{Paths, ScannerConfig};
+pub use paths::{OcrConfig, Paths, ScannerConfig};

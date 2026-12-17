@@ -112,6 +112,7 @@ pub fn describe_error(error: &CoreError) -> String {
         }
         CoreError::PdfAssembly(detail) => format!("Falha ao montar o PDF digitalizado: {detail}"),
         CoreError::PdfText(detail) => format!("Falha ao ler o texto do PDF: {detail}"),
+        CoreError::Ocr(detail) => format!("Falha no OCR: {detail}"),
         CoreError::ConvenioNotFound(_) => "Convênio não encontrado no catálogo.".to_owned(),
         CoreError::UnknownDocumentType(id) => format!("Tipo de documento desconhecido: {id}"),
         CoreError::Io(detail) => format!("Erro ao acessar arquivos: {detail}"),

@@ -23,7 +23,7 @@ use crate::ocr::{FieldInput, RecognizedPage};
 
 /// Lowercases text and folds Latin-1 accented letters to ASCII, so PT-BR
 /// labels match regardless of accents (`"Liquidação"` -> `"liquidacao"`).
-fn normalize(text: &str) -> String {
+pub(crate) fn normalize(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         let folded: &[char] = match ch {

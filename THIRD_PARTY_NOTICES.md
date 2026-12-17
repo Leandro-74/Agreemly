@@ -8,6 +8,7 @@ Agreemly is distributed under the MIT license. The main Rust runtime dependencie
 | SQLite (bundled by `rusqlite`) | Public domain | Catalog storage |
 | `rusqlite` | MIT | SQLite binding |
 | `pdf-extract` (over `lopdf`) | MIT | PDF text-layer extraction |
+| `oar-ocr` (over ONNX Runtime), only with the `ocr` feature | Apache-2.0 (ONNX Runtime: MIT) | Scanned-page PP-OCR |
 | `tokio` | MIT | Async runtime |
 | `serde`, `toml`, `chrono`, `directories` | MIT OR Apache-2.0 | Configuration and data plumbing |
 | `clap` | MIT OR Apache-2.0 | Command line parsing |
@@ -21,4 +22,4 @@ Development and build tools:
 | Rust stable toolchain, `rustfmt`, `clippy` | MIT OR Apache-2.0 | Build, format and lint |
 | `tempfile` | MIT OR Apache-2.0 | Tests |
 
-OCR model files are not bundled or committed yet; the Rust OCR engine wiring is pending (see issue #1). When wired, models will be local files, verified by checksum, and never downloaded at runtime.
+OCR model files are not bundled or committed. With the `ocr` feature enabled, PP-OCRv6 models are local files supplied by the operator (see `[ocr] model_dir` in the docs), verified by checksum, and never downloaded at runtime.

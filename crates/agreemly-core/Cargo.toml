@@ -5,11 +5,19 @@ edition.workspace = true
 license.workspace = true
 description = "Headless engine for Agreemly: catalog, store, scanning intake and filing."
 
+[features]
+# Scanned-page PP-OCR via ONNX Runtime. Off by default: the standard
+# build stays free of the ONNX Runtime binary and models, which are
+# always local files (never downloaded at runtime).
+ocr = ["dep:oar-ocr", "dep:image"]
+
 [dependencies]
 async-trait = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 directories = "6"
 futures-util = "0.3"
+image = { version = "0.25", optional = true, default-features = false, features = ["jpeg", "png"] }
+oar-ocr = { version = "0.11", optional = true }
 pdf-extract = "0.12"
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
