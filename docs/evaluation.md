@@ -4,11 +4,11 @@ The goal is not "OCR that looks right". The goal is a catalog with no silent cri
 
 ## Ground truth
 
-The review interface is also the labeling tool. When a user accepts or corrects a proposal, the correction is stored in the local database. Designated evaluation blocks keep these corrections as ground truth.
+The review interface is also the labeling tool. Design goal: when a user accepts or corrects a proposal, the correction is stored in the local database and designated evaluation blocks keep these corrections as ground truth. (Not yet implemented as prior-value ground truth: the current store keeps final values with source/confidence plus a document-level audit row.)
 
 Real evaluation data stays local and is never committed.
 
-Note: block-level metrics (page type, segmentation, links) describe the former Python pipeline and apply again once block ingestion is ported to Rust (issue #1). The current Rust intake covers single documents with operator confirmation in the review step.
+Note: block-level metrics (page type, segmentation, links) apply to the CLI block pipeline (`block ingest`): pages are classified and segmented from recognized text, fields extracted, and links computed deterministically. Calibration against real samples outside the repository is still pending; the pipeline is currently exercised on synthetic fixtures plus one real-layout OCR calibration (see `docs/STATUS.md`).
 
 ## Metrics
 
@@ -31,8 +31,8 @@ These are initial targets, not guarantees:
 ## Review policy
 
 - Auto-approve only when type confidence, required fields and validations pass.
-- Send beta types, missing fields, failed checks and ambiguous links to review.
-- A correction must be auditable: who changed what, when and from which value.
+- Send beta types, missing fields, failed checks and low-confidence results to review. (Undetected links do not flag review; they simply stay absent.)
+- Design goal (not yet implemented): a correction must be auditable — who changed what, when and from which value. Today only final values with source/confidence and a document-level audit entry (file name, pages, engine) are stored.
 
 ## Reporting
 

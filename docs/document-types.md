@@ -4,28 +4,28 @@ The catalog is defined in `crates/agreemly-core/src/catalog.rs`. Every type has 
 
 | Id | Label | Output folder | Required fields | Status |
 | --- | --- | --- | --- | --- |
-| `nota_liquidacao` | Nota de Liquidação | `nota-de-liquidacao` | numero, data, empenho, valor_liquido | stable |
-| `nota_empenho` | Nota de Empenho | `nota-de-empenho` | numero, data, valor | stable |
-| `nota_anulacao_empenho` | Nota de Anulação de Empenho | `nota-de-anulacao-de-empenho` | numero, data, empenho | stable |
-| `nfe` | NFe | `nfe` | chave_acesso, numero, data_emissao, valor_total | stable |
-| `nfse` | NFSe | `nfse` | numero, data_emissao, valor_total | stable |
-| `cartao_cnpj` | Cartão CNPJ | `cartao-cnpj` | cnpj | stable |
-| `ordem_compra_servico` | Ordem de Compra/Serviço | `ordem-de-compra-servico` | numero, data | stable |
-| `solicitacao_compra_servico` | Solicitação de Compra/Serviço | `solicitacao-de-compra-servico` | none | stable |
-| `nota_despesa_extra` | Nota de Despesa Extra Orçamentária | `nota-de-despesa-extra-orcamentaria` | numero, data, valor | stable |
-| `guia_iss` | Guia de ISS | `guia-iss` | valor | beta |
-| `guia_irrf` | Guia de IRRF | `guia-irrf` | valor | beta |
-| `guia_inss` | Guia de INSS | `guia-inss` | valor | beta |
-| `relatorio_medicao` | Relatório de Medição | `relatorio-de-medicao` | contrato | stable |
-| `boletim_medicao` | Boletim de Medição | `boletim-de-medicao` | contrato, valor | stable |
-| `comprovante_pagamento` | Comprovante de Pagamento | `comprovante-de-pagamento` | data, valor | stable |
-| `contrato` | Contrato | `contrato` | numero, data | stable |
-| `aditivo` | Aditivo/Reajuste | `aditivo` | numero, data | beta |
-| `licitacao` | Licitação | `licitacao` | none | stable |
-| `art_crt` | ART/CRT | `art-crt` | none | beta |
-| `plano_trabalho` | Plano de Trabalho | `plano-de-trabalho` | none | beta |
-| `fotos` | Fotos | `fotos` | none | stable |
-| `outro` | Outro/Indefinido | `outro` | none | stable |
+| `nota_liquidacao` | Nota de Liquidação | Notas de Liquidação | numero, data, empenho, valor_liquido | stable |
+| `nota_empenho` | Nota de Empenho | Empenhos | numero, data, valor | stable |
+| `nota_anulacao_empenho` | Nota de Anulação de Empenho | Empenhos | numero, data, empenho | stable |
+| `nfe` | NFe | NFe - NFSe | chave_acesso, numero, data_emissao, valor_total | stable |
+| `nfse` | NFSe | NFe - NFSe | numero, data_emissao, valor_total | stable |
+| `cartao_cnpj` | Cartão CNPJ | convenio root | cnpj | stable |
+| `ordem_compra_servico` | Ordem de Compra/Serviço | Ordens de Compra | numero, data | stable |
+| `solicitacao_compra_servico` | Solicitação de Compra/Serviço | convenio root | none | stable |
+| `nota_despesa_extra` | Nota de Despesa Extra Orçamentária | Notas de Despesa Extra Orçamentária | numero, data, valor | stable |
+| `guia_iss` | Guia de ISS | Guias de ISS | valor | beta |
+| `guia_irrf` | Guia de IRRF | Guias de IRRF | valor | beta |
+| `guia_inss` | Guia de INSS | Guias de INSS | valor | beta |
+| `relatorio_medicao` | Relatório de Medição | convenio root | contrato | stable |
+| `boletim_medicao` | Boletim de Medição | Boletins de Medição | contrato, valor | stable |
+| `comprovante_pagamento` | Comprovante de Pagamento | Comprovantes de Transferência | data, valor | stable |
+| `contrato` | Contrato | convenio root | numero, data | stable |
+| `aditivo` | Aditivo/Reajuste | convenio root | numero, data | beta |
+| `licitacao` | Licitação | convenio root | none | stable |
+| `art_crt` | ART/CRT | convenio root | none | beta |
+| `plano_trabalho` | Plano de Trabalho | convenio root | none | beta |
+| `fotos` | Fotos | Fotos | none | stable |
+| `outro` | Outro/Indefinido | convenio root | none | stable |
 
 ## Beta types
 
@@ -34,13 +34,13 @@ Beta types are cataloged, but always sent to review. They become stable after ca
 ## Adding a type
 
 1. Add a `DocumentType` entry in `catalog.rs` with a stable id, Portuguese labels, standard subfolder (or convenio root), required fields and identifier field.
-2. Check the fields flow through `intake.rs` (the operator form is catalog-driven; OCR extraction joins later behind the `OcrEngine` trait).
+2. Check the fields flow through `intake.rs` (the operator form is catalog-driven; field extraction from recognized text lives in `extract.rs` behind the `OcrEngine` trait).
 3. Add validation in `intake.rs` and identifier handling when the document carries values or identifiers.
 4. Add synthetic tests in the core/TUI suites. Do not use a real document.
 5. Update this table and the READMEs if the public behavior changes.
 6. Mark the type `beta` until it has been calibrated on real sample blocks outside the repository.
 
-Links never block cataloging. Missing or ambiguous links are flagged for review.
+Links never block cataloging: they are proposed and persisted when detected deterministically; undetected links simply stay absent (there is no separate link-review flag yet).
 
 ## Rust beta filing layout
 

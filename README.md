@@ -22,7 +22,7 @@ The tool is designed for Brazilian municipal accounting workflows, including tra
 
 - Create a convenio and its standard folder tree (11 type subfolders) under `Documents/Convênios` by default; the root is configurable.
 - Scan single documents by type from the ADF (simplex or duplex) or the flatbed, through the StepBrother eSCL crates linked as a library.
-- Confirm or edit proposed fields before saving, in the terminal interface or with CLI flags; operator values always override OCR proposals.
+- Confirm or edit proposed fields before saving in the terminal interface; on the CLI, flags are the operator's pre-supplied values filed immediately. Operator values always override OCR proposals.
 - File documents following the operator pattern: type subfolder (or the convenio root) and `{identifier} - {document label}.pdf` file names, collision-safe.
 - Catalog everything in SQLite (WAL, foreign keys, parameterized queries) with field source/confidence and an audit trail.
 - Send beta types and documents with missing or invalid required fields to review (`revisar`) instead of silently approving them.
@@ -126,7 +126,7 @@ agreemly/
 
 This project is public. Real documents, personal data, CNPJ, values, names and screenshots must never be committed. Samples stay outside the repository. Tests use synthetic data generated at runtime.
 
-The application does not send documents over the network; the only network endpoint is the scanner on the LAN. OCR models, once wired, will be local files and will never be downloaded at runtime or committed.
+The application does not send documents over the network; the only network endpoint is the scanner on the LAN. OCR models are local files supplied by the operator; they are never downloaded at runtime or committed.
 
 ## Documentation
 

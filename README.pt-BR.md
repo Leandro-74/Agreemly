@@ -22,7 +22,7 @@ A ferramenta foi pensada para o fluxo de contabilidade municipal brasileiro, inc
 
 - Criar um convênio e sua árvore padrão de pastas (11 subpastas por tipo) em `Documentos/Convênios` por padrão; a raiz é configurável.
 - Digitalizar um único documento por tipo, pelo ADF (simplex ou duplex) ou pelo vidro, por meio das crates eSCL do StepBrother usadas como biblioteca.
-- Confirmar ou editar os valores propostos antes de salvar, na interface de terminal ou por flags da CLI; os valores do usuário sempre vencem as propostas do OCR.
+- Confirmar ou editar os valores propostos antes de salvar na interface de terminal; na CLI, as flags são os valores já confirmados pelo operador e são arquivados imediatamente. Os valores do usuário sempre vencem as propostas do OCR.
 - Arquivar seguindo o padrão do usuário: subpasta do tipo (ou a raiz do convênio) e nomes de arquivo `{identificador} - {rótulo do documento}.pdf`, sem colisões.
 - Catalogar tudo em SQLite (WAL, chaves estrangeiras, consultas parametrizadas) com origem/confiança dos campos e trilha de auditoria.
 - Enviar tipos beta e documentos com campos obrigatórios ausentes ou inválidos para revisão (`revisar`) em vez de aprová-los silenciosamente.
@@ -126,7 +126,7 @@ agreemly/
 
 Este projeto é público. Documentos reais, dados pessoais, CNPJ, valores, nomes e capturas de tela nunca devem ser commitados. As amostras ficam fora do repositório. Os testes usam dados sintéticos gerados em tempo de execução.
 
-A aplicação não envia documentos pela rede; o único destino é o scanner na rede local. Os modelos de OCR, quando ligados, serão arquivos locais e nunca serão baixados em tempo de execução nem commitados.
+A aplicação não envia documentos pela rede; o único destino é o scanner na rede local. Os modelos de OCR são arquivos locais fornecidos pelo operador; nunca são baixados em tempo de execução nem commitados.
 
 ## Documentação
 

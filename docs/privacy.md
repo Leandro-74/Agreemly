@@ -9,7 +9,7 @@ Agreemly processes documents that usually contain personal data, bank data and p
 - Tests use synthetic data generated at runtime (fake scanners/OCR, fictitious identifiers). Test values are fictitious.
 - Documentation uses fictitious examples only.
 - Logs do not contain full text, names, CNPJ or bank data.
-- The privacy check runs in CI and blocks tracked binary documents, sensitive directories and CNPJ/CPF-like values outside tests.
+- The privacy check runs in CI and blocks tracked binary files, sensitive directories, tracked env files (except `.env.example`, which is content-scanned) and CNPJ/CPF-like values in any tracked text file — tests generate such values at runtime instead of containing literals.
 - Runtime crates must not add network clients beyond the LAN scanner protocol provided by the StepBrother crates. CI enforces this in `crates/*/src`.
 
 ## Local samples
@@ -26,7 +26,7 @@ The workspace is local. SQLite is not reliable over network shares, so keep it o
 ## Runtime network
 
 - The only runtime network endpoint is the scanner on the LAN (eSCL/AirScan).
-- OCR (when wired) runs locally with ONNX Runtime; model files are local files, never downloaded at runtime and never committed.
+- OCR runs locally with ONNX Runtime (optional `ocr` build feature); model files are local files supplied by the operator, never downloaded at runtime and never committed.
 - No telemetry, analytics, crash upload or remote logging.
 
 ## Logs

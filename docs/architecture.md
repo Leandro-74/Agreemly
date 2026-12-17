@@ -7,7 +7,7 @@ Agreemly (Rust, `beta` branch) is split into a headless core, a command line and
 ```text
 crates/
 ├── agreemly-core/       # catalog, store, filing, scanning, intake
-├── agreemly-cli/        # clap commands: doctor, types, convenio, scan, tui
+├── agreemly-cli/        # clap commands: doctor, types, convenio, scan, block, tui
 └── agreemly-tui/        # ratatui interface (PT-BR) + standalone binary
 ```
 
@@ -33,7 +33,7 @@ Scanning is provided by the sister project StepBrother, consumed as Git dependen
 1. **Convenio**: registration creates the standard folder tree under the convenios root (`Documents/Convênios` by default).
 2. **Form**: the operator picks the document type (catalog-driven fields), scan source and optional parcela, and may pre-fill field values.
 3. **Prepare**: `prepare_scan` validates settings, scans, assembles the PDF into the workspace scan cache and merges text proposals under the operator values. The same flow exists for an existing PDF file (`prepare_pdf`, CLI `scan add --pdf`): the file is copied into the scan cache (the original is never modified) and proposals come from its text layer. Nothing is filed yet.
-4. **Review**: the operator confirms or edits the proposed fields (terminal interface review step, or CLI flags). Discarding deletes the cached scan.
+4. **Review**: in the terminal interface the operator confirms or edits the proposed fields before saving (discarding deletes the cached scan). The CLI has no review step: flags/`--field` values are the operator's pre-supplied confirmed values and are filed immediately; block proposals are printed and filed without interactive review.
 5. **Confirm**: `confirm_scan` re-validates, computes the status (`aprovado`, or `revisar` for beta types and missing/invalid fields), writes the filed PDF atomically into the type subfolder (or convenio root) using the operator naming pattern, and stores the document, fields and audit entry.
 
 Block ingestion (`agreemly block ingest`, CLI-first) follows the former Python pipeline: hash the block PDF (original cached by hash, never modified), recognize pages (text layer first; embedded-image OCR when the `ocr` feature is configured), classify and segment pages, extract fields per segment, compute deterministic links, then split and file each segment through `confirm_scan`. Stored pages are reused when the same hash is prepared again. There is no interactive block review queue yet. See issue #1.
@@ -49,7 +49,7 @@ SQLite is the source of truth. Schema v1 tables:
 - `audit`
 - `block` / `page` / `document_page` / `link` (block ingestion, additive)
 
-Every field stores its value, source (`user`, `text-layer`, `ppocr`, ...) and confidence; page/bounding-box provenance will be added when the OCR engine is wired. The source PDF is kept immutable in the workspace scan cache. Filed PDFs in the convenio tree are the operator deliverable.
+Every field stores its value, source (`user`, `text-layer`, `ppocr`, ...) and confidence; page/bounding-box provenance is not recorded yet. The source PDF is kept immutable in the workspace scan cache. Filed PDFs in the convenio tree are the operator deliverable.
 
 ## Precision policy
 
