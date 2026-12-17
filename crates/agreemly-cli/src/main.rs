@@ -7,7 +7,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use agreemly_core::FieldInput;
-use agreemly_core::TextLayerOcr;
 use agreemly_core::catalog::{DOCUMENT_TYPES, get_type};
 use agreemly_core::filing::{ensure_convenio_tree, safe_component};
 use agreemly_core::intake::{IntakeRequest, PdfIntakeRequest, save_pdf_document, scan_and_save};
@@ -15,6 +14,7 @@ use agreemly_core::ocr::UnavailableOcr;
 use agreemly_core::paths::Paths;
 use agreemly_core::scan::{ScanOptions, ScanSourceChoice, StepBrotherScanner, discover_scanners};
 use agreemly_core::store::Store;
+use agreemly_core::{OcrEngine, TextLayerOcr};
 use anyhow::{Context, bail};
 use clap::{Args, Parser, Subcommand};
 
@@ -239,7 +239,20 @@ async fn doctor(paths: &Paths) -> anyhow::Result<()> {
     println!("workspace: {}", paths.workspace.display());
     println!("convenios root: {}", paths.convenios_root.display());
     println!("database: {}", paths.db_path().display());
-    println!("ocr: pdf text-layer (scanned-page OCR engine wiring pending on this branch)");
+    let ocr_config = paths.load_ocr_config();
+    #[cfg(feature = "ocr")]
+    let ppocr_status = match &ocr_config.model_dir {
+        Some(dir) => format!("ppocr (model_dir={})", dir.display()),
+        None => "ppocr not configured (set [ocr] model_dir)".to_owned(),
+    };
+    #[cfg(not(feature = "ocr"))]
+    let ppocr_status = if ocr_config.model_dir.is_some() {
+        "ppocr configured but this build lacks the ocr feature (rebuild with --features ocr)"
+            .to_owned()
+    } else {
+        "ppocr not configured".to_owned()
+    };
+    println!("ocr: pdf text-layer + {ppocr_status}");
     println!(
         "scanner: device={} source={} dpi={} color={} page_size={}",
         scanner.device_url.as_deref().unwrap_or("<not configured>"),
@@ -289,6 +302,22 @@ fn convenio_add(
     println!("pasta: {}", folder_path.display());
     println!("subpastas garantidas: {}", created.len() - 1);
     Ok(())
+}
+
+/// Picks the scanned-page OCR engine: PP-OCR when the `ocr` feature is
+/// enabled and `[ocr] model_dir` is configured, otherwise the
+/// placeholder (no proposals). A configured-but-broken model directory
+/// is an error, never a silent fallback.
+fn scan_ocr_engine(paths: &Paths) -> anyhow::Result<Box<dyn OcrEngine>> {
+    #[cfg(feature = "ocr")]
+    if let Some(model_dir) = paths.load_ocr_config().model_dir {
+        let engine = agreemly_core::PpOcrEngine::new(&model_dir)
+            .with_context(|| format!("failed to load OCR models from {}", model_dir.display()))?;
+        return Ok(Box::new(engine));
+    }
+    #[cfg(not(feature = "ocr"))]
+    let _ = paths;
+    Ok(Box::new(UnavailableOcr))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -342,11 +371,12 @@ async fn scan_add(
             page_size: config.page_size.clone(),
         };
         let scanner = StepBrotherScanner::new(device_url);
+        let ocr = scan_ocr_engine(paths)?;
         scan_and_save(
             paths,
             store,
             &scanner,
-            &UnavailableOcr,
+            ocr.as_ref(),
             IntakeRequest {
                 convenio_id: convenio.id,
                 parcela: parcela.map(ToOwned::to_owned),

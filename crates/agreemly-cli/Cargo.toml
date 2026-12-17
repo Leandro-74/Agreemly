@@ -9,6 +9,9 @@ description = "Agreemly command line (Rust rewrite, beta branch)."
 name = "agreemly"
 path = "src/main.rs"
 
+[features]
+ocr = ["agreemly-core/ocr", "agreemly-tui/ocr"]
+
 [dependencies]
 agreemly-core = { path = "../agreemly-core" }
 agreemly-tui = { path = "../agreemly-tui" }

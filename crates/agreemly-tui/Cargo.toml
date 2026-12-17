@@ -9,6 +9,9 @@ description = "Agreemly terminal interface for the manual intake flow (Rust rewr
 name = "agreemly-tui"
 path = "src/main.rs"
 
+[features]
+ocr = ["agreemly-core/ocr"]
+
 [dependencies]
 agreemly-core = { path = "../agreemly-core" }
 crossterm = "0.28"
