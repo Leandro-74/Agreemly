@@ -4,6 +4,7 @@
 //! folder filing and the scanning intake. It must not depend on terminal
 //! UI or CLI code; interfaces reach it through these services.
 
+pub mod block;
 pub mod catalog;
 pub mod classify;
 pub mod error;

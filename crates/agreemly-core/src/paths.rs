@@ -52,6 +52,11 @@ impl Paths {
         self.workspace.join("cache").join("scans")
     }
 
+    /// Cache of original block PDFs, named by content hash.
+    pub fn originals_dir(&self) -> PathBuf {
+        self.workspace.join("cache").join("originals")
+    }
+
     pub fn logs_dir(&self) -> PathBuf {
         self.workspace.join("logs")
     }
@@ -59,7 +64,12 @@ impl Paths {
     /// Creates the workspace directories. The convenios root is created
     /// lazily when the first convenio is made.
     pub fn ensure_workspace_dirs(&self) -> Result<()> {
-        for dir in [&self.workspace, &self.scans_dir(), &self.logs_dir()] {
+        for dir in [
+            &self.workspace,
+            &self.scans_dir(),
+            &self.originals_dir(),
+            &self.logs_dir(),
+        ] {
             fs::create_dir_all(dir)?;
         }
         Ok(())

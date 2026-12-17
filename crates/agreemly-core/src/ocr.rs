@@ -313,33 +313,56 @@ pub(crate) mod test_support {
     /// Builds a minimal one-page PDF drawing each line with Helvetica.
     /// Test-only helper for synthetic fixtures.
     pub(crate) fn minimal_pdf(lines: &[&str]) -> Vec<u8> {
+        minimal_pdf_pages(&[lines])
+    }
+
+    /// Builds a minimal multi-page PDF, one page per line slice.
+    /// Test-only helper for synthetic fixtures.
+    pub(crate) fn minimal_pdf_pages(pages: &[&[&str]]) -> Vec<u8> {
         let escape = |line: &str| {
             line.replace('\\', "\\\\")
                 .replace('(', "\\(")
                 .replace(')', "\\)")
         };
-        let mut content = String::new();
-        for (index, line) in lines.iter().enumerate() {
-            let y = 720 - i32::try_from(index).expect("line index") * 14;
-            content.push_str(&format!(
-                "BT /F1 12 Tf 1 0 0 1 72 {y} Tm ({}) Tj ET\n",
-                escape(line)
+        let page_count = pages.len();
+        // Object ids: 1 catalog, 2 pages, 3..=2+n page objects,
+        // 3+n..=2+2n content streams, 3+2n font.
+        let font_id = 3 + 2 * page_count;
+        let kids = (0..page_count)
+            .map(|index| format!("{} 0 R", 3 + index))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut objects: Vec<String> = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            format!("<< /Type /Pages /Kids [{kids}] /Count {page_count} >>"),
+        ];
+        for index in 0..page_count {
+            let content_id = 3 + page_count + index;
+            objects.push(format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+                 /Contents {content_id} 0 R \
+                 /Resources << /Font << /F1 {font_id} 0 R >> >> >>"
             ));
         }
-        let objects: Vec<String> = vec![
-            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
-             /Resources << /Font << /F1 5 0 R >> >> >>"
-                .to_owned(),
-            format!(
+        for page_lines in pages {
+            let mut content = String::new();
+            for (index, line) in page_lines.iter().enumerate() {
+                let y = 720 - i32::try_from(index).expect("line index") * 14;
+                content.push_str(&format!(
+                    "BT /F1 12 Tf 1 0 0 1 72 {y} Tm ({}) Tj ET\n",
+                    escape(line)
+                ));
+            }
+            objects.push(format!(
                 "<< /Length {} >>\nstream\n{content}endstream",
                 content.len()
-            ),
+            ));
+        }
+        objects.push(
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica \
              /Encoding /WinAnsiEncoding >>"
                 .to_owned(),
-        ];
+        );
         let mut pdf = Vec::from(&b"%PDF-1.4\n"[..]);
         let mut offsets = Vec::new();
         for (index, body) in objects.iter().enumerate() {

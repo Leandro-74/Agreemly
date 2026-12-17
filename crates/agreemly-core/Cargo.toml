@@ -17,10 +17,12 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 directories = "6"
 futures-util = "0.3"
 image = { version = "0.25", optional = true, default-features = false, features = ["jpeg", "png"] }
+lopdf = "0.42"
 oar-ocr = { version = "0.11", optional = true }
 pdf-extract = "0.12"
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
 stepbrother-api = { git = "https://github.com/Leandro-74/StepBrother", tag = "v0.1.1" }
 stepbrother-core = { git = "https://github.com/Leandro-74/StepBrother", tag = "v0.1.1" }
 stepbrother-escl = { git = "https://github.com/Leandro-74/StepBrother", tag = "v0.1.1" }
