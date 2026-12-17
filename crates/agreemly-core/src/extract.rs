@@ -68,7 +68,7 @@ fn clean(raw: &str) -> String {
 
 /// Parses a Brazilian currency value into a normalized decimal string
 /// (`"1.234,56"` -> `"1234.56"`), mirroring the Python `parse_brl`.
-fn parse_brl(raw: &str) -> Option<String> {
+pub(crate) fn parse_brl(raw: &str) -> Option<String> {
     let filtered: String = raw
         .chars()
         .filter(|ch| ch.is_ascii_digit() || matches!(ch, ',' | '.' | '-'))
@@ -614,7 +614,7 @@ pub fn nfe_key_is_valid(value: &str) -> bool {
 
 /// Finds a validated 44-digit NFe access key in text; digits may be
 /// separated by spaces or dots (DANFE layout), like the Python scan.
-fn nfe_key_digits(text: &str) -> Option<String> {
+pub(crate) fn nfe_key_digits(text: &str) -> Option<String> {
     let chars: Vec<char> = text.chars().collect();
     let mut i = 0;
     while i < chars.len() {

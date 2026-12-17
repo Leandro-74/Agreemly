@@ -12,7 +12,7 @@ use chrono::Utc;
 
 use crate::catalog::{DocumentType, get_type};
 pub use crate::extract::cnpj_is_valid;
-use crate::extract::{extract_fields, nfe_key_is_valid};
+use crate::extract::{extract_fields, nfe_key_is_valid, parse_brl};
 use crate::filing::{document_dir, document_file_name, ensure_convenio_tree, unique_path};
 use crate::ocr::{FieldInput, OcrEngine};
 use crate::paths::Paths;
@@ -47,7 +47,7 @@ pub struct IntakeResult {
     pub page_count: usize,
 }
 
-fn ensure_type_and_convenio(
+pub(crate) fn ensure_type_and_convenio(
     store: &Store,
     doc_type: &str,
     convenio_id: i64,
@@ -253,6 +253,59 @@ pub async fn save_pdf_document(
     confirm_scan(store, &prepared, Vec::new())
 }
 
+fn amount_cents(fields: &[FieldInput], name: &str) -> Option<i128> {
+    let raw = fields
+        .iter()
+        .find(|field| field.name == name)
+        .map(|field| field.value.as_str())?;
+    let normalized = parse_brl(raw)?;
+    let (units, frac) = normalized.split_once('.')?;
+    Some(units.parse::<i128>().ok()? * 100 + frac.parse::<i128>().ok()?)
+}
+
+/// Deterministic field validations shared by scan/PDF/block intake:
+/// CNPJ check digits (every `cnpj*` field), NFe access-key check
+/// digits, and liquidation arithmetic (net = gross − retained > 0).
+/// Returns the offending field names, deduplicated.
+pub(crate) fn invalid_fields(fields: &[FieldInput]) -> Vec<String> {
+    let mut invalid: Vec<String> = Vec::new();
+    let push = |name: &str, invalid: &mut Vec<String>| {
+        if !invalid.iter().any(|existing| existing == name) {
+            invalid.push(name.to_owned());
+        }
+    };
+    for name in [
+        "cnpj",
+        "cnpj_emitente",
+        "cnpj_destinatario",
+        "cnpj_prestador",
+        "cnpj_tomador",
+    ] {
+        if let Some(field) = fields.iter().find(|field| field.name == name)
+            && !cnpj_is_valid(&field.value)
+        {
+            push(name, &mut invalid);
+        }
+    }
+    if let Some(chave) = fields.iter().find(|field| field.name == "chave_acesso")
+        && !nfe_key_is_valid(&chave.value)
+    {
+        push("chave_acesso", &mut invalid);
+    }
+    let gross = amount_cents(fields, "valor_liquidado");
+    let retained = amount_cents(fields, "valor_retido");
+    let net = amount_cents(fields, "valor_liquido");
+    if let (Some(gross), Some(retained), Some(net)) = (gross, retained, net)
+        && (gross - retained - net).abs() > 2
+    {
+        push("valor_liquido", &mut invalid);
+    }
+    if net.is_some_and(|net| net <= 0) {
+        push("valor_liquido", &mut invalid);
+    }
+    invalid
+}
+
 /// Files and catalogs a prepared scan with the operator's reviewed values.
 ///
 /// `edits` override the prepared proposals by field name; validation and
@@ -278,17 +331,7 @@ pub fn confirm_scan(
         })
         .map(|name| (*name).to_owned())
         .collect();
-    let mut invalid_fields = Vec::new();
-    if let Some(cnpj) = fields.iter().find(|field| field.name == "cnpj")
-        && !cnpj_is_valid(&cnpj.value)
-    {
-        invalid_fields.push("cnpj".to_owned());
-    }
-    if let Some(chave) = fields.iter().find(|field| field.name == "chave_acesso")
-        && !nfe_key_is_valid(&chave.value)
-    {
-        invalid_fields.push("chave_acesso".to_owned());
-    }
+    let invalid_fields = invalid_fields(&fields);
     let status = if doc_type.beta || !missing_required.is_empty() || !invalid_fields.is_empty() {
         STATUS_REVIEW.to_owned()
     } else {
@@ -661,6 +704,42 @@ mod tests {
         .await
         .expect_err("missing pdf must fail");
         assert!(matches!(error, CoreError::PdfText(_)), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn liquidation_net_mismatch_goes_to_review() {
+        let (_dir, paths, store, convenio_id) = setup();
+        let scanner = FakeScanner {
+            pages: vec![ScannedPage {
+                bytes: minimal_jpeg(100, 140, 1),
+                content_type: "image/jpeg".to_owned(),
+            }],
+        };
+        let mut fields = request(
+            convenio_id,
+            vec![
+                FieldInput::user("numero", "1234/2099"),
+                FieldInput::user("data", "05/01/2099"),
+                FieldInput::user("empenho", "100-1/2099"),
+                FieldInput::user("valor_liquido", "80.00"),
+                FieldInput::user("valor_liquidado", "100.00"),
+                FieldInput::user("valor_retido", "10.00"),
+            ],
+        );
+        fields.doc_type = "nota_liquidacao".to_owned();
+        let result = scan_and_save(&paths, &store, &scanner, &FakeOcr, fields)
+            .await
+            .expect("intake");
+        assert_eq!(result.status, STATUS_REVIEW);
+        assert!(
+            result
+                .invalid_fields
+                .iter()
+                .any(|name| name == "valor_liquido"),
+            "{:?}",
+            result.invalid_fields
+        );
+        assert!(result.file_path.is_file());
     }
 
     #[test]

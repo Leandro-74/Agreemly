@@ -5,13 +5,16 @@
 //! UI or CLI code; interfaces reach it through these services.
 
 pub mod catalog;
+pub mod classify;
 pub mod error;
 pub mod extract;
 pub mod filing;
 pub mod intake;
+pub mod link;
 pub mod ocr;
 pub mod paths;
 pub mod scan;
+pub mod segment;
 pub mod store;
 
 pub use error::{CoreError, Result};
