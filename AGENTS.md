@@ -2,7 +2,7 @@
 
 ## Project
 
-Agreemly is a local, offline tool for Brazilian public agreement (convênio) document workflows. On the Rust `beta` branch it creates the convenio folder tree, scans single documents (ADF feeder or flatbed) via the StepBrother crates, lets the operator confirm or edit the proposed fields, files each document following the operator naming pattern and catalogs it in SQLite. The former Python application (scanned payment-block splitting, classification and linking) was removed from this branch and remains on `main` until the beta is validated and merged (see issue #1).
+Agreemly is a local, offline tool for Brazilian public agreement (convênio) document workflows. It creates the convenio folder tree, scans single documents (ADF feeder or flatbed) via the StepBrother crates, ingests payment blocks through the CLI (classification, segmentation, splitting and linking), lets the operator confirm or edit the proposed fields, files each document following the operator naming pattern and catalogs it in SQLite. The former Python application was replaced by this Rust implementation when the beta branch merged into `main` (see issue #1).
 
 The repository is public. Every rule below applies to code, tests, documentation, issues, commits, fixtures and screenshots.
 
@@ -31,10 +31,11 @@ The repository is public. Every rule below applies to code, tests, documentation
 - `crates/agreemly-core/` contains the headless engine (catalog, store, filing, scanning intake). It must not depend on the CLI or TUI crates.
 - `crates/agreemly-tui/` contains the ratatui terminal interface (PT-BR strings). It calls the core through its services, never through SQL directly.
 - `crates/agreemly-cli/` contains the clap command line. It calls the same core services as the TUI.
-- `store.rs` in the core owns SQLite access (schema v1: convenio, payment, document, field, audit).
+- `store.rs` in the core owns SQLite access (schema v2: v1 tables convenio, payment, document, field, audit, plus additive block-ingestion tables block, page, document_page, link).
 - `catalog.rs` owns document type definitions, the standard subfolder layout, required fields and identifier fields.
 - `scan.rs` owns the `ScannerBackend` trait; `ocr.rs` owns the `OcrEngine` trait and field provenance.
 - `intake.rs` owns the prepare/confirm flow: scan, merge proposals under operator values, validate, file, catalog.
+- `block.rs` owns payment-block ingestion: page recognition/classification/segmentation, proposals, splitting and linking; `classify.rs`, `segment.rs` and `link.rs` hold the ported pipeline stages; `extract.rs` holds field extraction from recognized text.
 - StepBrother crates are consumed as Git dependencies pinned by tag (`v0.1.1`). Never modify the StepBrother repository from here.
 - The database is the source of truth for the catalog; filed PDFs in the convenio tree are the deliverable.
 - Scanned source PDFs stay immutable in the workspace scan cache. Never modify them in place.
@@ -136,7 +137,7 @@ A document link must never block cataloging. Missing or ambiguous links are flag
 
 ## Packaging
 
-- Release builds are single binaries from `cargo build --release` (`agreemly`, `agreemly-tui`); no installer bundle exists yet on the beta branch.
+- Release builds are single binaries from `cargo build --release` (`agreemly`, `agreemly-tui`); no installer bundle exists yet.
 - Binaries must run from a plain local folder without administrator rights or a preinstalled runtime.
 - The build must not download models or documents during the user's first run; OCR model bundling is future work (see issue #1).
 - Linux and Windows development both use Cargo with the pinned lock file (`Cargo.lock`) and the stable toolchain from `rust-toolchain.toml`.
