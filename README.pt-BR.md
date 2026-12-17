@@ -62,7 +62,7 @@ A interface de terminal abre na lista de convênios. A pasta de trabalho (banco,
 1. Configure o scanner: defina `[scanner] device_url` no `config.toml` da pasta de trabalho, a variável `AGREEMLY_SCANNER_URL` ou a flag `--device`. O `agreemly doctor` descobre scanners pela rede (mDNS).
 2. Cadastre um convênio (tecla `n` na interface ou `agreemly convenio add NUMERO`). A árvore de pastas é criada com as subpastas padrão.
 3. Adicione um documento: escolha tipo, origem e campos, e escaneie.
-4. Revise os valores propostos, corrija o que estiver errado e confirme para salvar.
+4. Na etapa de revisão da interface de terminal, confirme ou corrija os valores propostos antes de salvar (os comandos da CLI arquivam imediatamente; veja abaixo).
 
 ### Equivalente pela CLI
 
@@ -79,7 +79,7 @@ cargo run -p agreemly-cli -- scan add \
   --convenio 0001/2099 --type nfe --pdf ./documento.pdf
 ```
 
-Páginas digitalizadas podem ser reconhecidas por OCR quando o Agreemly é compilado com a feature `ocr` (`cargo build -p agreemly-cli --features ocr`) e `[ocr] model_dir` no `config.toml` da pasta de trabalho aponta para os arquivos locais do modelo PP-OCRv6 (`pp-ocrv6_small_det.onnx`, `pp-ocrv6_small_rec.onnx`, `ppocrv6_dict.txt`). Os modelos nunca são baixados em tempo de execução; sem a feature ou sem a configuração, as digitalizações dependem da entrada do usuário, como antes. O `agreemly doctor` informa o estado do OCR.
+Páginas digitalizadas podem ser reconhecidas por OCR quando o Agreemly é compilado com a feature `ocr` (`cargo build -p agreemly-cli --features ocr`) e `[ocr] model_dir` no `config.toml` da pasta de trabalho aponta para os arquivos locais do modelo PP-OCRv6 (`pp-ocrv6_small_det.onnx`, `pp-ocrv6_small_rec.onnx`, `ppocrv6_dict.txt`). Os modelos nunca são baixados em tempo de execução. Quando nenhum `[ocr] model_dir` está configurado, as digitalizações dependem da entrada do usuário, como antes; uma configuração de OCR que não pode ser usada (build sem a feature `ocr`, ou arquivos de modelo ausentes/ilegíveis) é um erro, nunca um fallback silencioso. O `agreemly doctor` informa o estado do OCR.
 
 ### Comandos
 
@@ -111,14 +111,14 @@ agreemly/
 2. As capacidades do scanner são lidas e os ajustes pedidos (origem, DPI, cor, papel, formato) são validados contra elas.
 3. As páginas são transmitidas do scanner (no ADF, até o alimentador esvaziar; no vidro, uma página) e montadas em PDF embutindo as páginas JPEG sem recodificação.
 4. O PDF-fonte (digitalizado, ou copiado do arquivo `--pdf`; o original nunca é modificado) fica no cache de scans da pasta de trabalho. As propostas de campos vêm do texto reconhecido — a camada de texto do PDF quando presente, ou PP-OCR nas páginas digitalizadas quando a feature `ocr` e `[ocr] model_dir` estão habilitados — e são mescladas sob os valores do usuário.
-5. Na etapa de revisão, o usuário confirma ou edita os campos; nada é arquivado antes da confirmação.
+5. Na etapa de revisão da interface de terminal, o usuário confirma ou edita os campos; nada é arquivado antes da confirmação nela. Os comandos da CLI (`scan add`, `block ingest`) arquivam imediatamente com os valores do operador/propostos.
 6. A validação (campos obrigatórios, dígitos verificadores do CNPJ e da chave de acesso da NFe) decide entre `aprovado` e `revisar`; tipos beta sempre vão para revisão.
 7. O PDF arquivado é gravado atomicamente (arquivo temporário + rename) na subpasta do tipo ou na raiz do convênio, com o nome no padrão do usuário, e o documento, os campos e a auditoria são gravados no SQLite.
 
 ### Limitações conhecidas
 
 - A incorporação de blocos é CLI-first (`block ingest`), ainda sem fila interativa de revisão; o arquivamento aplica as propostas diretamente. Páginas de PDF apenas-imagem só são reconhecidas por OCR a partir das imagens embutidas e apenas com a feature `ocr` configurada.
-- O OCR de páginas digitalizadas exige a feature opcional `ocr` na compilação e os arquivos locais do modelo (veja acima); sem eles, as digitalizações dependem da entrada do usuário confirmada na revisão. PDFs digitais propõem campos a partir da camada de texto (`scan add --pdf`).
+- O OCR de páginas digitalizadas exige a feature opcional `ocr` na compilação e os arquivos locais do modelo (veja acima). Sem nenhum `[ocr] model_dir` configurado, as digitalizações dependem da entrada do usuário; uma configuração de OCR inutilizável gera erro em vez de fallback silencioso. PDFs digitais propõem campos a partir da camada de texto (`scan add --pdf`).
 - O escaneamento exige um scanner eSCL/AirScan na mesma rede local (ou uma URL de dispositivo configurada). TWAIN/WIA/SANE não são suportados.
 - Ainda não há instalador ou pacote portátil na branch beta; compile os binários com o Cargo.
 

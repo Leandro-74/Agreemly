@@ -20,7 +20,6 @@ is_listed() {
 }
 
 doc_exts=" pdf png jpg jpeg tif tiff bmp webp db sqlite sqlite3 onnx exe msi dll zip 7z tar gz dmg pkg deb rpm "
-text_exts=" py rs md toml txt yaml yml json sql ps1 sh example "
 sensitive_dirs=" samples workspace data originals exports cache logs models "
 
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -46,10 +45,12 @@ for rel in "${files[@]}"; do
     fi
 
     # Secrets files must never be tracked (only .env.example may, and
-    # it is content-scanned below like any other text file).
-    case "$rel" in
+    # it is content-scanned below like any other text file). Matched
+    # on the basename so nested env files are caught too.
+    base="${rel##*/}"
+    case "$base" in
         .env|.env.*)
-            if [ "$rel" != ".env.example" ]; then
+            if [ "$base" != ".env.example" ]; then
                 fail "tracked env file: $rel"
                 continue
             fi
@@ -65,7 +66,9 @@ for rel in "${files[@]}"; do
         fail "tracked binary file: $rel"
         continue
     fi
-    is_listed "$text_exts" "$ext" || continue
+    # Every remaining tracked file is content-scanned (no extension
+    # whitelist), so extensionless or unusual text files cannot hide
+    # personal-data patterns.
 
     if command -v iconv >/dev/null 2>&1; then
         iconv -f UTF-8 -t UTF-8 "$rel" >/dev/null 2>&1 \

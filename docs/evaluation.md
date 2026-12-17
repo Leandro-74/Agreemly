@@ -4,7 +4,7 @@ The goal is not "OCR that looks right". The goal is a catalog with no silent cri
 
 ## Ground truth
 
-The review interface is also the labeling tool. Design goal: when a user accepts or corrects a proposal, the correction is stored in the local database and designated evaluation blocks keep these corrections as ground truth. (Not yet implemented as prior-value ground truth: the current store keeps final values with source/confidence plus a document-level audit row.)
+The review interface is also the labeling tool. Design goal: when a user accepts or corrects a proposal, the correction is stored in the local database and designated evaluation blocks keep these corrections as ground truth. (Not yet implemented as prior-value ground truth: the current store keeps final values with source/confidence plus document-level audit entries, not per-field prior values.)
 
 Real evaluation data stays local and is never committed.
 
@@ -32,7 +32,7 @@ These are initial targets, not guarantees:
 
 - Auto-approve only when type confidence, required fields and validations pass.
 - Send beta types, missing fields, failed checks and low-confidence results to review. (Undetected links do not flag review; they simply stay absent.)
-- Design goal (not yet implemented): a correction must be auditable — who changed what, when and from which value. Today only final values with source/confidence and a document-level audit entry (file name, pages, engine) are stored.
+- Design goal (not yet implemented): a correction must be auditable — who changed what, when and from which value. Today only final values with source/confidence and document-level audit entries are stored (a `saved` row carrying the file name and a `scanned` row carrying pages/engine).
 
 ## Reporting
 

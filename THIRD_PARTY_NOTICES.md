@@ -8,7 +8,7 @@ Agreemly is distributed under the MIT license. The main Rust runtime dependencie
 | SQLite (bundled by `rusqlite`) | Public domain | Catalog storage |
 | `rusqlite` | MIT | SQLite binding |
 | `pdf-extract` (over `lopdf`) | MIT | PDF text-layer extraction |
-| `oar-ocr`/`ort` (over ONNX Runtime), only with the `ocr` feature | Apache-2.0 (ONNX Runtime: MIT) | Scanned-page PP-OCR |
+| `oar-ocr`/`ort` (over ONNX Runtime), only with the `ocr` feature | Apache-2.0 (`oar-ocr`), MIT OR Apache-2.0 (`ort`), MIT (ONNX Runtime) | Scanned-page PP-OCR |
 | `sha2` | MIT OR Apache-2.0 | Content hashing of block originals |
 | `image`, only with the `ocr` feature | MIT OR Apache-2.0 | Decoding scanned page images for OCR |
 | `tokio` | MIT | Async runtime |
@@ -24,4 +24,4 @@ Development and build tools:
 | Rust stable toolchain, `rustfmt`, `clippy` | MIT OR Apache-2.0 | Build, format and lint |
 | `tempfile` | MIT OR Apache-2.0 | Tests |
 
-OCR model files are not bundled or committed. With the `ocr` feature enabled, PP-OCRv6 models are local files supplied by the operator (see `[ocr] model_dir` in the docs) and never downloaded at runtime; the engine checks only that the expected files exist.
+OCR model files are not bundled or committed. With the `ocr` feature enabled, PP-OCRv6 models are local files supplied by the operator (see `[ocr] model_dir` in the docs) and never downloaded at runtime; the engine does not verify checksums — it checks that the expected files exist and fails when they cannot be loaded.

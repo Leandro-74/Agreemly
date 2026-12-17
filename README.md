@@ -62,7 +62,7 @@ The terminal interface opens on the convenio list. The workspace (database, scan
 1. Configure the scanner: set `[scanner] device_url` in the workspace `config.toml`, the `AGREEMLY_SCANNER_URL` environment variable, or pass `--device`. `agreemly doctor` discovers eSCL scanners on the LAN by mDNS.
 2. Register a convenio (press `n` in the interface or run `agreemly convenio add NUMERO`). Its folder tree is created with the standard subfolders.
 3. Add a document: choose the type, scan source and fields, then scan.
-4. Review the proposed fields, correct what is wrong, and confirm to save.
+4. In the terminal interface review step, confirm or correct the proposed fields before saving (the CLI commands file immediately; see below).
 
 ### CLI equivalent
 
@@ -79,7 +79,7 @@ cargo run -p agreemly-cli -- scan add \
   --convenio 0001/2099 --type nfe --pdf ./documento.pdf
 ```
 
-Scanned pages can be OCRed when Agreemly is built with the `ocr` feature (`cargo build -p agreemly-cli --features ocr`) and `[ocr] model_dir` in the workspace `config.toml` points to local PP-OCRv6 model files (`pp-ocrv6_small_det.onnx`, `pp-ocrv6_small_rec.onnx`, `ppocrv6_dict.txt`). Models are never downloaded at runtime; without the feature or the configuration, scans rely on operator input as before. `agreemly doctor` reports the OCR state.
+Scanned pages can be OCRed when Agreemly is built with the `ocr` feature (`cargo build -p agreemly-cli --features ocr`) and `[ocr] model_dir` in the workspace `config.toml` points to local PP-OCRv6 model files (`pp-ocrv6_small_det.onnx`, `pp-ocrv6_small_rec.onnx`, `ppocrv6_dict.txt`). Models are never downloaded at runtime. When no `[ocr] model_dir` is configured, scans rely on operator input as before; a configured OCR setup that cannot be used (build without the `ocr` feature, or missing/unloadable model files) is an error, never a silent fallback. `agreemly doctor` reports the OCR state.
 
 ### Commands
 
@@ -111,14 +111,14 @@ agreemly/
 2. Scanner capabilities are read and the requested settings (source, DPI, color, page size, format) are validated against them.
 3. Pages are streamed from the scanner (ADF until the feeder is empty; one page on the flatbed) and assembled into a PDF by embedding the JPEG pages without re-encoding.
 4. The source PDF (scanned, or copied from the `--pdf` file; the original is never modified) is kept in the workspace scan cache. Field proposals come from recognized text — the PDF text layer when present, or PP-OCR on scanned pages when the `ocr` feature and `[ocr] model_dir` are enabled — and are merged under the operator's values.
-5. In the review step the operator confirms or edits the fields; nothing is filed before confirmation.
+5. In the terminal interface review step the operator confirms or edits the fields; nothing is filed before confirmation there. The CLI commands (`scan add`, `block ingest`) file immediately with operator-supplied/proposed values.
 6. Validation (required fields, CNPJ and NFe access-key check digits) decides between `aprovado` and `revisar`; beta types always go to review.
 7. The filed PDF is written atomically (temporary file plus rename) into the type subfolder or convenio root, named by the operator pattern, and the document, fields and audit entry are stored in SQLite.
 
 ### Known limitations
 
 - Block ingestion is CLI-first (`block ingest`) without an interactive review queue yet; filing applies the proposed fields directly. Scanned-image PDF pages are OCRed only from embedded images and only with the `ocr` feature configured.
-- Scanned-page OCR needs the optional `ocr` build feature plus local model files (see above); without them, scanned pages rely on operator input confirmed in the review step. Born-digital PDFs propose fields from their text layer (`scan add --pdf`).
+- Scanned-page OCR needs the optional `ocr` build feature plus local model files (see above). With no `[ocr] model_dir` configured, scanned pages rely on operator input; a configured-but-unusable OCR setup errors instead of falling back silently. Born-digital PDFs propose fields from their text layer (`scan add --pdf`).
 - Scanning requires an eSCL/AirScan scanner on the same LAN (or a configured device URL). TWAIN/WIA/SANE are not supported.
 - No installer or portable bundle yet on the beta branch; build the binaries with Cargo.
 
