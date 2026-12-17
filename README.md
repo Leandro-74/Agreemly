@@ -89,6 +89,7 @@ Scanned pages can be OCRed when Agreemly is built with the `ocr` feature (`cargo
 - `agreemly convenio add NUMERO`: register a convenio and create its folder tree.
 - `agreemly convenio list`: list convenios.
 - `agreemly scan add ...`: scan (or ingest with `--pdf`) and file one document from the command line.
+- `agreemly block ingest --pdf ... --convenio ...`: ingest a payment-block PDF — pages are classified/segmented, fields proposed, links computed, and each segment split and filed. `agreemly block list` shows stored blocks.
 
 ## Project structure
 
@@ -116,7 +117,7 @@ agreemly/
 
 ### Known limitations
 
-- Single-document intake only. Splitting scanned payment blocks, page classification and document linking from the former Python application are not ported yet (see issue #1).
+- Block ingestion is CLI-first (`block ingest`) without an interactive review queue yet; filing applies the proposed fields directly. Scanned-image PDF pages are OCRed only from embedded images and only with the `ocr` feature configured.
 - Scanned-page OCR needs the optional `ocr` build feature plus local model files (see above); without them, scanned pages rely on operator input confirmed in the review step. Born-digital PDFs propose fields from their text layer (`scan add --pdf`).
 - Scanning requires an eSCL/AirScan scanner on the same LAN (or a configured device URL). TWAIN/WIA/SANE are not supported.
 - No installer or portable bundle yet on the beta branch; build the binaries with Cargo.

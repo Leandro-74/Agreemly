@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use agreemly_core::FieldInput;
+use agreemly_core::block::{confirm_block, prepare_block};
 use agreemly_core::catalog::{DOCUMENT_TYPES, get_type};
 use agreemly_core::filing::{ensure_convenio_tree, safe_component};
 use agreemly_core::intake::{IntakeRequest, PdfIntakeRequest, save_pdf_document, scan_and_save};
@@ -45,6 +46,8 @@ enum Command {
     Convenio(ConvenioArgs),
     /// Scan and file a single document.
     Scan(ScanArgs),
+    /// Ingest a payment-block PDF (classify, segment, split, file).
+    Block(BlockArgs),
     /// Open the interactive terminal interface for the intake flow.
     Tui,
 }
@@ -113,6 +116,30 @@ enum ScanAction {
         #[arg(long = "field")]
         fields: Vec<String>,
     },
+}
+
+#[derive(Debug, Args)]
+struct BlockArgs {
+    #[command(subcommand)]
+    action: BlockAction,
+}
+
+#[derive(Debug, Subcommand)]
+enum BlockAction {
+    /// Classify/segment a block PDF and file every segment document.
+    Ingest {
+        /// Existing block PDF file.
+        #[arg(long)]
+        pdf: PathBuf,
+        /// Convenio id or numero.
+        #[arg(long)]
+        convenio: String,
+        /// Optional parcela label applied to every segment.
+        #[arg(long)]
+        parcela: Option<String>,
+    },
+    /// List ingested blocks (content hash prefix, pages, status).
+    List,
 }
 
 fn parse_fields(numero: Option<&str>, raw: &[String]) -> anyhow::Result<Vec<FieldInput>> {
@@ -226,6 +253,14 @@ async fn main() -> anyhow::Result<()> {
                 .await
             }
         },
+        Command::Block(args) => match &args.action {
+            BlockAction::Ingest {
+                pdf,
+                convenio,
+                parcela,
+            } => block_ingest(&paths, &store, pdf, convenio, parcela.as_deref()).await,
+            BlockAction::List => block_list(&store),
+        },
         Command::Tui => {
             // The interface owns the terminal and blocks until the operator quits.
             tokio::task::block_in_place(|| agreemly_tui::run(paths, store))?;
@@ -318,6 +353,110 @@ fn scan_ocr_engine(paths: &Paths) -> anyhow::Result<Box<dyn OcrEngine>> {
     #[cfg(not(feature = "ocr"))]
     let _ = paths;
     Ok(Box::new(UnavailableOcr))
+}
+
+/// OCR engine for embedded block page images: PP-OCR only when the
+/// `ocr` feature is enabled and `[ocr] model_dir` is configured.
+fn block_ocr_engine(paths: &Paths) -> anyhow::Result<Option<Box<dyn OcrEngine>>> {
+    #[cfg(feature = "ocr")]
+    if let Some(model_dir) = paths.load_ocr_config().model_dir {
+        let engine = agreemly_core::PpOcrEngine::new(&model_dir)
+            .with_context(|| format!("failed to load OCR models from {}", model_dir.display()))?;
+        return Ok(Some(Box::new(engine)));
+    }
+    #[cfg(not(feature = "ocr"))]
+    let _ = paths;
+    Ok(None)
+}
+
+async fn block_ingest(
+    paths: &Paths,
+    store: &Store,
+    pdf_path: &std::path::Path,
+    convenio_ref: &str,
+    parcela: Option<&str>,
+) -> anyhow::Result<()> {
+    let convenio = match convenio_ref.parse::<i64>() {
+        Ok(id) => store.get_convenio(id)?,
+        Err(_) => store.find_convenio_by_numero(convenio_ref)?,
+    }
+    .with_context(|| format!("convenio '{convenio_ref}' not found"))?;
+
+    let ocr = block_ocr_engine(paths)?;
+    let prepared = prepare_block(paths, store, ocr.as_deref(), pdf_path).await?;
+    println!(
+        "bloco {}: {} pagina(s), {} documento(s) proposto(s), {} vinculo(s) [motor: {}]",
+        prepared.block_id,
+        prepared.page_count,
+        prepared.proposals.len(),
+        prepared.links.len(),
+        prepared.engine_name
+    );
+    for (index, proposal) in prepared.proposals.iter().enumerate() {
+        let pages = proposal
+            .page_numbers
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!(
+            "doc {}: [{type}] paginas {pages} status={status} confianca={conf:.2}",
+            index + 1,
+            type = proposal.type_id,
+            status = proposal.status,
+            conf = proposal.confidence,
+        );
+        for field in &proposal.fields {
+            println!("  {} = {} [{}]", field.name, field.value, field.source);
+        }
+        if !proposal.missing_required.is_empty() {
+            eprintln!(
+                "warning: doc {} missing required fields: {}",
+                index + 1,
+                proposal.missing_required.join(", ")
+            );
+        }
+        if !proposal.invalid_fields.is_empty() {
+            eprintln!(
+                "warning: doc {} invalid fields: {}",
+                index + 1,
+                proposal.invalid_fields.join(", ")
+            );
+        }
+    }
+
+    let results = confirm_block(
+        paths,
+        store,
+        &prepared,
+        convenio.id,
+        parcela.map(ToOwned::to_owned),
+    )?;
+    for result in &results {
+        println!(
+            "documento {} salvo: {}",
+            result.document_id,
+            result.file_path.display()
+        );
+        println!(
+            "status: {} ({} pagina(s))",
+            result.status, result.page_count
+        );
+    }
+    Ok(())
+}
+
+fn block_list(store: &Store) -> anyhow::Result<()> {
+    let blocks = store.list_blocks()?;
+    for block in &blocks {
+        let prefix: String = block.sha256.chars().take(12).collect();
+        println!(
+            "{}\t{}\t{} pagina(s)\t{}",
+            block.id, prefix, block.page_count, block.status
+        );
+    }
+    println!("links: {}", store.list_links()?.len());
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

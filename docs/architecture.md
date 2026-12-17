@@ -21,6 +21,8 @@ Core modules:
 - `ocr.rs` — `OcrEngine` trait (recognized text per page), field provenance (`FieldInput`), the PDF text-layer engine, the placeholder engine, and the feature-gated PP-OCR engine (`PpOcrEngine`, `ocr` feature).
 - `extract.rs` — field extraction from recognized text: BRL/date/CNPJ/NFe-key parsers and per-type extractors ported from the Python pipeline.
 - `intake.rs` — `prepare_scan`/`prepare_pdf`/`confirm_scan` flow, validation and approval status.
+- `classify.rs` / `segment.rs` / `link.rs` — page classification, segmentation and deterministic linking ported from the Python pipeline.
+- `block.rs` — payment-block `prepare_block`/`confirm_block`: per-page recognition (text layer, then embedded-image OCR), classification, segmentation, field extraction, PDF splitting and filing per segment.
 
 ## Scanning
 
@@ -34,7 +36,7 @@ Scanning is provided by the sister project StepBrother, consumed as Git dependen
 4. **Review**: the operator confirms or edits the proposed fields (terminal interface review step, or CLI flags). Discarding deletes the cached scan.
 5. **Confirm**: `confirm_scan` re-validates, computes the status (`aprovado`, or `revisar` for beta types and missing/invalid fields), writes the filed PDF atomically into the type subfolder (or convenio root) using the operator naming pattern, and stores the document, fields and audit entry.
 
-The former Python block pipeline (hash a payment-block PDF, split it, classify pages, segment, link documents) is not ported yet; it remains on `main` until the beta is merged. See issue #1.
+Block ingestion (`agreemly block ingest`, CLI-first) follows the former Python pipeline: hash the block PDF (original cached by hash, never modified), recognize pages (text layer first; embedded-image OCR when the `ocr` feature is configured), classify and segment pages, extract fields per segment, compute deterministic links, then split and file each segment through `confirm_scan`. Stored pages are reused when the same hash is prepared again. There is no interactive block review queue yet. See issue #1.
 
 ## Data model
 
@@ -45,6 +47,7 @@ SQLite is the source of truth. Schema v1 tables:
 - `document` (convenio, payment, type, status, filed path)
 - `field` (name, value, source, confidence)
 - `audit`
+- `block` / `page` / `document_page` / `link` (block ingestion, additive)
 
 Every field stores its value, source (`user`, `text-layer`, `ppocr`, ...) and confidence; page/bounding-box provenance will be added when the OCR engine is wired. The source PDF is kept immutable in the workspace scan cache. Filed PDFs in the convenio tree are the operator deliverable.
 

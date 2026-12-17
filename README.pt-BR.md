@@ -89,6 +89,7 @@ Páginas digitalizadas podem ser reconhecidas por OCR quando o Agreemly é compi
 - `agreemly convenio add NUMERO`: cadastra um convênio e cria sua árvore de pastas.
 - `agreemly convenio list`: lista convênios.
 - `agreemly scan add ...`: escaneia (ou incorpora com `--pdf`) e arquiva um único documento pela linha de comando.
+- `agreemly block ingest --pdf ... --convenio ...`: incorpora um PDF de bloco de pagamento — as páginas são classificadas/segmentadas, os campos propostos, os vínculos calculados, e cada segmento é dividido e arquivado. `agreemly block list` mostra os blocos armazenados.
 
 ## Estrutura do projeto
 
@@ -116,7 +117,7 @@ agreemly/
 
 ### Limitações conhecidas
 
-- Entrada de um documento por vez. A divisão de blocos de pagamento, a classificação de páginas e os vínculos entre documentos do antigo aplicativo Python ainda não foram portados (veja a issue #1).
+- A incorporação de blocos é CLI-first (`block ingest`), ainda sem fila interativa de revisão; o arquivamento aplica as propostas diretamente. Páginas de PDF apenas-imagem só são reconhecidas por OCR a partir das imagens embutidas e apenas com a feature `ocr` configurada.
 - O OCR de páginas digitalizadas exige a feature opcional `ocr` na compilação e os arquivos locais do modelo (veja acima); sem eles, as digitalizações dependem da entrada do usuário confirmada na revisão. PDFs digitais propõem campos a partir da camada de texto (`scan add --pdf`).
 - O escaneamento exige um scanner eSCL/AirScan na mesma rede local (ou uma URL de dispositivo configurada). TWAIN/WIA/SANE não são suportados.
 - Ainda não há instalador ou pacote portátil na branch beta; compile os binários com o Cargo.

@@ -27,7 +27,12 @@ All notable changes to this project are documented here, following
   currency) from that text; `scan add --pdf` ingests an existing PDF
   file through the same prepare/confirm flow without modifying the
   original, and NFe access-key check digits join CNPJ validation.
-  Block segmentation remains a follow-up.
+- Payment-block ingestion (issue #4), CLI-first: `block ingest`
+  recognizes pages (text layer, then embedded-image OCR when the `ocr`
+  feature is configured), classifies and segments them, extracts
+  fields, computes deterministic links, splits the PDF by segment and
+  files each document; `block list` shows stored blocks. Liquidation
+  net-value arithmetic joins the deterministic validations.
 - Scanned-page PP-OCR (issue #3) behind the default-off `ocr` feature:
   local PP-OCRv6 models configured via `[ocr] model_dir` (never
   downloaded at runtime), rotation retry mirroring the Python engine,
