@@ -3,7 +3,7 @@ name = "agreemly-tui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Agreemly terminal interface for the manual intake flow (Rust rewrite, beta branch)."
+description = "Agreemly terminal interface for the manual intake flow (Rust rewrite)."
 
 [[bin]]
 name = "agreemly-tui"
@@ -11,6 +11,9 @@ path = "src/main.rs"
 
 [features]
 ocr = ["agreemly-core/ocr"]
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [dependencies]
 agreemly-core = { path = "../agreemly-core" }

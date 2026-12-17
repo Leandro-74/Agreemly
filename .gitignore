@@ -41,6 +41,8 @@ models/
 # Documents and images must never be committed
 *.pdf
 *.png
+!assets/logo.png
+!assets/agreemly.ico
 *.jpg
 *.jpeg
 *.tif
