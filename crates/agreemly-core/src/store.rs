@@ -242,9 +242,10 @@ impl Store {
     /// Creates tables if needed. Idempotent.
     ///
     /// Guarded by `PRAGMA user_version`: version 2 is current (v1 plus
-    /// additive block tables). A version-0 database whose tables match
-    /// the legacy Python schema (same default workspace/file names)
-    /// is rejected loudly instead of being silently misread.
+    /// additive block tables). A database at any supported version
+    /// whose tables match the legacy Python schema (same default
+    /// workspace/file names) is rejected loudly instead of being
+    /// silently misread.
     pub fn initialize(&self) -> Result<()> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -259,7 +260,7 @@ impl Store {
                 ),
             });
         }
-        if version <= SCHEMA_VERSION && has_incompatible_legacy_schema(&connection)? {
+        if has_incompatible_legacy_schema(&connection)? {
             return Err(crate::CoreError::InvalidField {
                 name: "database".to_owned(),
                 reason:
@@ -441,7 +442,7 @@ impl Store {
         for (index, page_id) in block_page_ids.iter().enumerate() {
             let position = i64::try_from(index + 1).unwrap_or(i64::MAX);
             transaction.execute(
-                "INSERT OR IGNORE INTO document_page (document_id, block_page_id, position) \
+                "INSERT INTO document_page (document_id, block_page_id, position) \
                  VALUES (?1, ?2, ?3)",
                 params![document_id, page_id, position],
             )?;
@@ -497,6 +498,17 @@ impl Store {
             file_path,
             fields,
         }))
+    }
+
+    /// Updates a document's status (used when a resumed block
+    /// confirmation recomputes a stale stored status).
+    pub fn update_document_status(&self, document_id: i64, status: &str) -> Result<()> {
+        let connection = self.connect()?;
+        connection.execute(
+            "UPDATE document SET status = ?1, updated_at = ?2 WHERE id = ?3",
+            params![status, now(), document_id],
+        )?;
+        Ok(())
     }
 
     /// Finds a block by its content hash.

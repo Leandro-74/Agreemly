@@ -67,10 +67,20 @@ pub struct PreparedBlock {
 /// (temp sibling + rename), so a failed copy never leaves a truncated
 /// original that later prepares would mistake for the real file.
 fn copy_original(pdf_path: &Path, original_path: &Path) -> Result<()> {
-    if original_path.is_file() {
+    // A cached original whose size disagrees with the source is a
+    // truncated leftover from an older build: recopy over it.
+    let source_len = fs::metadata(pdf_path).map(|meta| meta.len());
+    if original_path.is_file()
+        && source_len
+            .ok()
+            .is_some_and(|len| fs::metadata(original_path).is_ok_and(|meta| meta.len() == len))
+    {
         return Ok(());
     }
-    let tmp_path = original_path.with_extension("tmp");
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = original_path.with_extension(format!("tmp-{}-{sequence}", std::process::id()));
     let copied = fs::copy(pdf_path, &tmp_path).and_then(|_| fs::rename(&tmp_path, original_path));
     match copied {
         Ok(()) => Ok(()),
@@ -520,7 +530,12 @@ pub fn confirm_block(
                     reason: "block segment already filed into a different convenio".to_owned(),
                 });
             }
-            let missing_required: Vec<String> = doc_type
+            // Recompute against the stored document's own type (not
+            // the proposal's), including the confidence gate, and
+            // persist when the verdict changes: a document filed
+            // under older rules must not keep a stale `aprovado`.
+            let resumed_type = get_type(&existing.doc_type).unwrap_or(doc_type);
+            let missing_required: Vec<String> = resumed_type
                 .required_fields
                 .iter()
                 .filter(|name| {
@@ -532,15 +547,18 @@ pub fn confirm_block(
                 .map(|name| (*name).to_owned())
                 .collect();
             let resumed_invalid = invalid_fields(&existing.fields);
-            // Recomputed metadata wins over the stored status: a
-            // document filed under older validation rules must not
-            // report `aprovado` alongside fresh findings.
-            let status =
-                if doc_type.beta || !missing_required.is_empty() || !resumed_invalid.is_empty() {
-                    STATUS_REVIEW.to_owned()
-                } else {
-                    existing.status.clone()
-                };
+            let status = if resumed_type.beta
+                || !missing_required.is_empty()
+                || !resumed_invalid.is_empty()
+                || proposal.confidence < AUTO_APPROVE_MIN_CONFIDENCE
+            {
+                STATUS_REVIEW.to_owned()
+            } else {
+                existing.status.clone()
+            };
+            if status != existing.status {
+                store.update_document_status(existing_id, &status)?;
+            }
             document_ids.push(existing_id);
             results.push(crate::intake::IntakeResult {
                 document_id: existing.id,
@@ -906,6 +924,59 @@ mod tests {
         let first_ids: Vec<i64> = first.iter().map(|result| result.document_id).collect();
         let second_ids: Vec<i64> = second.iter().map(|result| result.document_id).collect();
         assert_eq!(first_ids, second_ids);
+    }
+
+    #[tokio::test]
+    async fn resume_rejects_other_convenio_and_repairs_stale_status() {
+        let (dir, paths, store, convenio_id) = setup();
+        let input = dir.path().join("block.pdf");
+        fs::write(&input, synthetic_block()).expect("write block pdf");
+        let prepared = prepare_block(&paths, &store, None, &input)
+            .await
+            .expect("prepare block");
+        let first = confirm_block(&paths, &store, &prepared, convenio_id, None).expect("confirm");
+        let first_id = first[0].document_id;
+
+        let other_folder = paths.convenios_root.join("convenio-outro");
+        ensure_convenio_tree(&other_folder).expect("other tree");
+        let other_id = store
+            .upsert_convenio(
+                "0002/2099",
+                "outro",
+                "",
+                "convenio-outro",
+                &other_folder.to_string_lossy(),
+            )
+            .expect("other convenio");
+        assert!(
+            confirm_block(&paths, &store, &prepared, other_id, None).is_err(),
+            "resume into a different convenio must fail"
+        );
+
+        // Simulate a stale auto-approval from an older build, then
+        // resume with a now-low proposal confidence: the result and
+        // the stored row must both move to `revisar`.
+        store
+            .update_document_status(first_id, "aprovado")
+            .expect("force stale status");
+        let mut stale = prepared.clone();
+        stale.proposals[0].confidence = 0.45;
+        let resumed = confirm_block(&paths, &store, &stale, convenio_id, None).expect("resume");
+        assert_eq!(resumed[0].document_id, first_id);
+        assert_eq!(resumed[0].status, "revisar");
+        let stored = store
+            .get_document(first_id)
+            .expect("get")
+            .expect("document");
+        assert_eq!(stored.status, "revisar");
+    }
+
+    #[test]
+    fn copy_original_failure_leaves_no_partial_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("original.pdf");
+        assert!(copy_original(&dir.path().join("missing.pdf"), &target).is_err());
+        assert!(!target.exists());
     }
 
     #[test]

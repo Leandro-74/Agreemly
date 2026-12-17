@@ -103,6 +103,7 @@ fn clean(raw: &str) -> String {
 pub(crate) fn parse_brl(raw: &str) -> Option<String> {
     let filtered: String = raw
         .chars()
+        .map(|ch| if ch == '\u{2212}' { '-' } else { ch })
         .filter(|ch| ch.is_ascii_digit() || matches!(ch, ',' | '.' | '-'))
         .collect();
     let negative = filtered.starts_with('-');
@@ -833,6 +834,65 @@ enum Kind {
     FiscalNumber,
 }
 
+/// Whether the text at `start` begins a BR (`05/01/2026`, spaces
+/// around separators allowed) or ISO (`2026-01-05`) date, or a
+/// partial `MM/YYYY` shape, with a non-digit boundary after it.
+/// Used to keep colon-introduced fiscal-number matching from
+/// capturing the day/month of a date.
+fn starts_with_date(chars: &[char], start: usize) -> bool {
+    fn skip_ws(chars: &[char], mut i: usize) -> usize {
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        i
+    }
+    fn boundary(chars: &[char], index: usize) -> bool {
+        chars.get(index).is_none_or(|ch| !is_digit(*ch))
+    }
+    let i0 = skip_ws(chars, start);
+    // ISO: 4 digits, '-', 2 digits, '-', 2 digits.
+    if take_digits(chars, i0, 4) == 4 {
+        let j = skip_ws(chars, i0 + 4);
+        if chars.get(j) == Some(&'-') {
+            let k = skip_ws(chars, j + 1);
+            if take_digits(chars, k, 2) == 2 {
+                let m = skip_ws(chars, k + 2);
+                if chars.get(m) == Some(&'-') {
+                    let n = skip_ws(chars, m + 1);
+                    if take_digits(chars, n, 2) == 2 && boundary(chars, n + 2) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    // BR full date: 1-2 digits '/' 1-2 digits '/' (2|4 digits).
+    // BR partial: 1-2 digits '/' 4 digits (MM/YYYY).
+    let d1 = take_digits(chars, i0, 2);
+    if d1 > 0 {
+        let j = skip_ws(chars, i0 + d1);
+        if chars.get(j) == Some(&'/') {
+            let k = skip_ws(chars, j + 1);
+            let d2 = take_digits(chars, k, 2);
+            if d2 > 0 {
+                let m = skip_ws(chars, k + d2);
+                if chars.get(m) == Some(&'/') {
+                    let n = skip_ws(chars, m + 1);
+                    let d3 = take_digits(chars, n, 4);
+                    if (d3 == 2 || d3 == 4) && boundary(chars, n + d3) {
+                        return true;
+                    }
+                }
+            }
+            let year = take_digits(chars, k, 4);
+            if year == 4 && boundary(chars, k + year) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn kind_find(kind: Kind, norm_candidate: &str, orig_candidate: &str) -> Option<String> {
     match kind {
         Kind::Date => {
@@ -879,26 +939,19 @@ fn kind_find(kind: Kind, norm_candidate: &str, orig_candidate: &str) -> Option<S
                         while j > 0 && chars[j - 1] == ' ' {
                             j -= 1;
                         }
+                        let degree_ok = j > 0 && chars[j - 1] == '°' && {
+                            let mut k = j - 1;
+                            while k > 0 && chars[k - 1] == ' ' {
+                                k -= 1;
+                            }
+                            k > 0 && chars[k - 1] == 'n'
+                        };
                         let prev_ok = j > 0
                             && (chars[j - 1] == 'n'
-                                || (chars[j - 1] == '°' && j > 1 && chars[j - 2] == 'n')
+                                || degree_ok
                                 || (chars[j - 1] == 'o' && j > 1 && chars[j - 2] == 'n'));
                         let colon_ok = j > 0 && chars[j - 1] == ':';
-                        // A colon-introduced run that starts a date
-                        // (BR or ISO, spaces ignored) is not a number.
-                        let colon_is_date = colon_ok && {
-                            let compact: Vec<char> = chars[i..]
-                                .iter()
-                                .filter(|ch| !ch.is_whitespace())
-                                .copied()
-                                .collect();
-                            scan_br_dates(&compact)
-                                .first()
-                                .is_some_and(|(start, _, _)| *start == 0)
-                                || scan_iso_dates(&compact)
-                                    .iter()
-                                    .any(|(start, _)| *start == 0)
-                        };
+                        let colon_is_date = colon_ok && starts_with_date(&chars, i);
                         if prev_ok || (colon_ok && !colon_is_date) {
                             return Some(collect(&chars, i, i + len));
                         }
@@ -2173,6 +2226,7 @@ mod tests {
         assert_eq!(parse_brl("1,225").as_deref(), Some("1.22"));
         assert_eq!(parse_brl("1,235").as_deref(), Some("1.24"));
         assert_eq!(parse_brl("-1.234,56").as_deref(), Some("-1234.56"));
+        assert_eq!(parse_brl("\u{2212}10,00").as_deref(), Some("-10.00"));
         assert_eq!(parse_brl(".5").as_deref(), Some("5.00"));
         assert_eq!(
             scan_currencies("VALOR: -1.234,56"),
@@ -2283,6 +2337,20 @@ mod tests {
             VALOR DESTE EMPENHO:\n1.000,00\n  Credor:   FORNECEDOR TESTE LTDA";
         let fields = extract_fields("nota_empenho", &[page(text)]);
         assert_eq!(value(&fields, "credor"), Some("FORNECEDOR TESTE LTDA"));
+    }
+
+    #[test]
+    fn fiscal_number_matcher_rejects_dates() {
+        let find = |text: &str| kind_find(Kind::FiscalNumber, text, text);
+        assert_eq!(find("nota fiscal: 05/01/2026 55"), None);
+        assert_eq!(find("nota fiscal: 05 / 01 / 2026"), None);
+        assert_eq!(find("nota fiscal: 10/2026"), None);
+        assert_eq!(find("nota fiscal: 2026-01-05"), None);
+        assert_eq!(find("nota fiscal: 55"), Some("55".to_owned()));
+        assert_eq!(find("nota fiscal n 55"), Some("55".to_owned()));
+        assert_eq!(find("nota fiscal no 55"), Some("55".to_owned()));
+        assert_eq!(find("nota fiscal n° 55"), Some("55".to_owned()));
+        assert_eq!(find("nota fiscal n ° 55"), Some("55".to_owned()));
     }
 
     #[test]
