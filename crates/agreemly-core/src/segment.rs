@@ -55,6 +55,11 @@ const STRONG_TITLES: &[&str] = &[
     "relatorio de medicao",
 ];
 
+/// Title check with the classifier's regex-aware matcher. This is an
+/// intentional divergence from Python, whose `_has_title` searched
+/// the pattern strings literally (so e.g. `nfs-?e` never matched
+/// "NFSe" and consecutive titled pages merged); the Rust semantics
+/// match what a human reader would call a title.
 fn has_title(text: &str, type_id: &str) -> bool {
     let normalized = classify_normalize(text);
     title_patterns(type_id)

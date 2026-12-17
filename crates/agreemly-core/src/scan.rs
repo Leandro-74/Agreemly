@@ -96,6 +96,11 @@ fn scanner_error(error: stepbrother_core::ScannerError) -> CoreError {
     CoreError::Scanner(error.to_string())
 }
 
+/// Safety caps against a misbehaving LAN scanner streaming unbounded
+/// data into memory (per page bytes, and pages per batch).
+const MAX_PAGE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_PAGES: usize = 256;
+
 #[async_trait]
 impl ScannerBackend for StepBrotherScanner {
     async fn scan(&self, options: &ScanOptions) -> Result<Vec<ScannedPage>> {
@@ -105,6 +110,11 @@ impl ScannerBackend for StepBrotherScanner {
                 let status = client.status().await.map_err(scanner_error)?;
                 match status.adf_state {
                     Some(AdfState::Loaded | AdfState::Processing) => ScanSource::AdfSimplex,
+                    Some(AdfState::Jam) => {
+                        return Err(CoreError::Scanner(
+                            "ADF jammed; clear the feeder and retry".to_owned(),
+                        ));
+                    }
                     _ => ScanSource::Platen,
                 }
             }
@@ -124,15 +134,45 @@ impl ScannerBackend for StepBrotherScanner {
             .start_scan_with_capabilities(&capabilities, &settings)
             .await
             .map_err(scanner_error)?;
+        // Every exit path below cancels the job: a stream error must
+        // not leave the scanner holding an active ScanJob.
         let mut pages = Vec::new();
-        loop {
+        let mut fetch_error: Option<CoreError> = None;
+        'fetch: loop {
             match client.next_document(&job).await {
                 Ok(Some(mut document)) => {
+                    if pages.len() >= MAX_PAGES {
+                        fetch_error = Some(CoreError::Scanner(format!(
+                            "scanner returned more than {MAX_PAGES} pages"
+                        )));
+                        break 'fetch;
+                    }
+                    if document.content_length.is_some_and(|length| {
+                        u64::try_from(MAX_PAGE_BYTES).is_ok_and(|cap| length > cap)
+                    }) {
+                        fetch_error = Some(CoreError::Scanner(format!(
+                            "scanned page exceeds the {MAX_PAGE_BYTES}-byte safety cap"
+                        )));
+                        break 'fetch;
+                    }
                     let content_type = document.content_type.clone();
                     let mut bytes = Vec::new();
                     while let Some(chunk) = document.stream.next().await {
-                        let chunk = chunk.map_err(scanner_error)?;
-                        bytes.extend_from_slice(&chunk);
+                        match chunk {
+                            Ok(chunk) => {
+                                if bytes.len() + chunk.len() > MAX_PAGE_BYTES {
+                                    fetch_error = Some(CoreError::Scanner(format!(
+                                        "scanned page exceeds the {MAX_PAGE_BYTES}-byte safety cap"
+                                    )));
+                                    break 'fetch;
+                                }
+                                bytes.extend_from_slice(&chunk);
+                            }
+                            Err(error) => {
+                                fetch_error = Some(scanner_error(error));
+                                break 'fetch;
+                            }
+                        }
                     }
                     pages.push(ScannedPage {
                         bytes,
@@ -141,12 +181,15 @@ impl ScannerBackend for StepBrotherScanner {
                 }
                 Ok(None) => break,
                 Err(error) => {
-                    let _ = client.cancel(&job).await;
-                    return Err(scanner_error(error));
+                    fetch_error = Some(scanner_error(error));
+                    break;
                 }
             }
         }
         let _ = client.cancel(&job).await;
+        if let Some(error) = fetch_error {
+            return Err(error);
+        }
         if pages.is_empty() {
             return Err(CoreError::EmptyScan);
         }

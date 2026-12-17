@@ -285,6 +285,12 @@ pub fn get_type(id: &str) -> Option<&'static DocumentType> {
     DOCUMENT_TYPES.iter().find(|doc_type| doc_type.id == id)
 }
 
+/// Whether an id belongs to the modality catalog.
+#[must_use]
+pub fn is_valid_modality(id: &str) -> bool {
+    MODALITIES.iter().any(|modality| modality.id == id)
+}
+
 pub fn modality_label(id: &str) -> &'static str {
     MODALITIES
         .iter()

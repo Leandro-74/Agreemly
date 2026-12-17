@@ -64,11 +64,17 @@ pub(crate) fn ensure_type_and_convenio(
     Ok((doc_type, convenio))
 }
 
-fn new_cache_source_path(paths: &Paths) -> Result<PathBuf> {
+pub(crate) fn new_cache_source_path(paths: &Paths) -> Result<PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let stamp = Utc::now().format("%Y%m%d%H%M%S").to_string();
+    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.subsec_nanos());
     let scan_dir = paths
         .scans_dir()
-        .join(format!("{stamp}-{}", std::process::id()));
+        .join(format!("{stamp}-{}-{sequence}-{nanos}", std::process::id()));
     fs::create_dir_all(&scan_dir)?;
     Ok(scan_dir.join("source.pdf"))
 }
@@ -169,7 +175,16 @@ pub async fn prepare_scan(
     let source_path = new_cache_source_path(paths)?;
     fs::write(&source_path, &pdf_bytes)?;
 
-    let recognized = ocr.recognize(&source_path, &pages).await?;
+    let recognized = match ocr.recognize(&source_path, &pages).await {
+        Ok(recognized) => recognized,
+        Err(error) => {
+            let _ = fs::remove_file(&source_path);
+            if let Some(dir) = source_path.parent() {
+                let _ = fs::remove_dir(dir);
+            }
+            return Err(error);
+        }
+    };
     let extraction = extract_fields(&request.doc_type, &recognized);
     Ok(PreparedScan {
         convenio_id: request.convenio_id,
@@ -237,7 +252,16 @@ pub async fn prepare_pdf(
     }
     let source_path = new_cache_source_path(paths)?;
     fs::copy(&request.pdf_path, &source_path)?;
-    let recognized = ocr.recognize(&source_path, &[]).await?;
+    let recognized = match ocr.recognize(&source_path, &[]).await {
+        Ok(recognized) => recognized,
+        Err(error) => {
+            let _ = fs::remove_file(&source_path);
+            if let Some(dir) = source_path.parent() {
+                let _ = fs::remove_dir(dir);
+            }
+            return Err(error);
+        }
+    };
     let extraction = extract_fields(&request.doc_type, &recognized);
     Ok(PreparedScan {
         convenio_id: request.convenio_id,
@@ -412,18 +436,8 @@ pub fn confirm_scan(
         STATUS_APPROVED.to_owned()
     };
 
-    let convenio_folder = PathBuf::from(&convenio.folder_path);
-    ensure_convenio_tree(&convenio_folder)?;
-    let target_dir = document_dir(&convenio_folder, doc_type);
-    fs::create_dir_all(&target_dir)?;
-    let target = unique_path(&target_dir, &document_file_name(doc_type, &fields));
-    let temp = target.with_file_name(format!(
-        ".{}.tmp",
-        target.file_name().expect("file name").to_string_lossy()
-    ));
-    fs::write(&temp, &pdf_bytes)?;
-    fs::rename(&temp, &target)?;
-
+    // Resolve the payment before touching the filesystem so a DB
+    // failure cannot orphan a filed PDF.
     let payment_id = match prepared
         .parcela
         .as_deref()
@@ -433,6 +447,25 @@ pub fn confirm_scan(
         Some(parcela) => Some(store.find_or_create_payment(convenio.id, parcela)?),
         None => None,
     };
+
+    let convenio_folder = PathBuf::from(&convenio.folder_path);
+    ensure_convenio_tree(&convenio_folder)?;
+    let target_dir = document_dir(&convenio_folder, doc_type);
+    fs::create_dir_all(&target_dir)?;
+    let target = unique_path(&target_dir, &document_file_name(doc_type, &fields));
+    let temp = target.with_file_name(format!(
+        ".{}.tmp",
+        target.file_name().expect("file name").to_string_lossy()
+    ));
+    if let Err(error) = fs::write(&temp, &pdf_bytes) {
+        let _ = fs::remove_file(&target);
+        return Err(error.into());
+    }
+    if let Err(error) = fs::rename(&temp, &target) {
+        let _ = fs::remove_file(&temp);
+        let _ = fs::remove_file(&target);
+        return Err(error.into());
+    }
     let inserted = store.insert_document(
         convenio.id,
         payment_id,

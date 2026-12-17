@@ -23,7 +23,7 @@ pub fn safe_component(value: &str, max_length: usize) -> String {
     let replaced: String = value
         .chars()
         .map(|ch| {
-            if INVALID_FILENAME.contains(&ch) {
+            if INVALID_FILENAME.contains(&ch) || ch.is_control() {
                 '-'
             } else {
                 ch
@@ -41,7 +41,17 @@ pub fn safe_component(value: &str, max_length: usize) -> String {
     if RESERVED_NAMES.contains(&stem.to_uppercase().as_str()) {
         text = format!("_{text}");
     }
-    let truncated: String = text.chars().take(max_length).collect();
+    // Truncate by encoded byte budget (not char count) so multi-byte
+    // values stay within filesystem NAME_MAX limits.
+    let mut truncated = String::new();
+    let mut budget = 0_usize;
+    for ch in text.chars() {
+        budget += ch.len_utf8();
+        if budget > max_length {
+            break;
+        }
+        truncated.push(ch);
+    }
     let result = truncated.trim_end_matches([' ', '.']);
     if result.is_empty() {
         "_".to_owned()
@@ -108,12 +118,11 @@ pub fn document_file_name(doc_type: &DocumentType, fields: &[FieldInput]) -> Str
     format!("{}.pdf", safe_component(&stem, 180))
 }
 
-/// Returns `dir/file_name`, appending `-2`, `-3`, … while the path exists.
+/// Returns `dir/file_name`, appending `-2`, `-3`, … while the path
+/// exists. The chosen name is reserved atomically with `create_new`
+/// (an empty placeholder the caller's rename replaces), so concurrent
+/// confirmations cannot pick the same target.
 pub fn unique_path(dir: &Path, file_name: &str) -> PathBuf {
-    let candidate = dir.join(file_name);
-    if !candidate.exists() {
-        return candidate;
-    }
     let stem = Path::new(file_name)
         .file_stem()
         .and_then(|s| s.to_str())
@@ -122,13 +131,22 @@ pub fn unique_path(dir: &Path, file_name: &str) -> PathBuf {
         .extension()
         .and_then(|s| s.to_str())
         .unwrap_or("pdf");
-    for counter in 2.. {
-        let candidate = dir.join(format!("{stem}-{counter}.{extension}"));
-        if !candidate.exists() {
-            return candidate;
+    let mut candidate = dir.join(file_name);
+    let mut counter = 1_u32;
+    loop {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(_reserved) => return candidate,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                counter += 1;
+                candidate = dir.join(format!("{stem}-{counter}.{extension}"));
+            }
+            Err(_) => return candidate,
         }
     }
-    unreachable!("counter is unbounded")
 }
 
 #[cfg(test)]
@@ -194,6 +212,15 @@ mod tests {
         assert!(!name.contains('/'), "{name}");
         assert!(!name.contains(':'), "{name}");
         assert!(name.ends_with(".pdf"), "{name}");
+    }
+
+    #[test]
+    fn sanitizes_control_characters_and_truncates_by_bytes() {
+        let cleaned = safe_component("a\u{1b}b\u{01}c", 80);
+        assert_eq!(cleaned, "a-b-c");
+        let long = safe_component(&"é".repeat(200), 60);
+        assert!(long.len() <= 60, "{}", long.len());
+        assert!(long.chars().count() >= 29);
     }
 
     #[test]

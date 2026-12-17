@@ -17,7 +17,6 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
 use lopdf::{Document, Object};
 use sha2::{Digest, Sha256};
 
@@ -94,6 +93,11 @@ pub fn split_pdf_pages(pdf_path: &Path, page_numbers: &[usize]) -> Result<Vec<u8
         .iter()
         .map(|number| u32::try_from(*number).unwrap_or(u32::MAX))
         .collect();
+    if keep.len() != page_numbers.len() {
+        return Err(CoreError::PdfText(
+            "duplicate page numbers in split request".to_owned(),
+        ));
+    }
     if keep.iter().any(|number| *number == 0 || *number > total) {
         return Err(CoreError::PdfText(format!(
             "page range out of bounds (document has {total} pages)"
@@ -110,7 +114,9 @@ pub fn split_pdf_pages(pdf_path: &Path, page_numbers: &[usize]) -> Result<Vec<u8
 }
 
 fn resolve<'a>(doc: &'a Document, mut obj: &'a Object) -> &'a Object {
-    loop {
+    // Bounded dereference: cyclic references in a crafted PDF must
+    // never hang the process.
+    for _ in 0..10 {
         match obj {
             Object::Reference(id) => match doc.get_object(*id) {
                 Ok(next) => obj = next,
@@ -119,6 +125,7 @@ fn resolve<'a>(doc: &'a Document, mut obj: &'a Object) -> &'a Object {
             _ => return obj,
         }
     }
+    obj
 }
 
 fn is_jpeg_image(stream: &lopdf::Stream) -> bool {
@@ -188,19 +195,11 @@ fn embedded_page_images(pdf_bytes: &[u8], page_number: usize) -> Result<Vec<Vec<
 }
 
 fn build_proposals(
+    segment_input: &[SegmentPage],
     recognized: &[RecognizedPage],
     classifications: &[PageClassification],
 ) -> Result<(Vec<BlockProposal>, Vec<LinkProposal>)> {
-    let segment_input: Vec<SegmentPage> = recognized
-        .iter()
-        .map(|page| SegmentPage {
-            number: page.page_number,
-            text: page.text.clone(),
-            text_chars: non_ws_chars(&page.text),
-            is_blank: page.text.trim().is_empty() && page.confidence == 0.0,
-        })
-        .collect();
-    let segments: Vec<SegmentProposal> = segment_pages(&segment_input, classifications)?;
+    let segments: Vec<SegmentProposal> = segment_pages(segment_input, classifications)?;
     let mut proposals: Vec<BlockProposal> = Vec::with_capacity(segments.len());
     for segment in &segments {
         let subset: Vec<RecognizedPage> = recognized
@@ -209,7 +208,8 @@ fn build_proposals(
             .cloned()
             .collect();
         let fields = extract_fields(&segment.type_id, &subset);
-        let doc_type = get_type(&segment.type_id).expect("classified type is in catalog");
+        let doc_type = get_type(&segment.type_id)
+            .ok_or_else(|| CoreError::UnknownDocumentType(segment.type_id.clone()))?;
         let missing_required: Vec<String> = doc_type
             .required_fields
             .iter()
@@ -284,20 +284,33 @@ pub async fn prepare_block(
     let originals = paths.originals_dir();
     fs::create_dir_all(&originals)?;
     let original_path = originals.join(format!("{sha256}.pdf"));
-    if !original_path.is_file() {
-        fs::copy(pdf_path, &original_path)?;
-    }
 
     if let Some(existing) = store.find_block_by_hash(&sha256)? {
-        if existing.status == "processado" {
-            let stored_pages = store.list_pages(existing.id)?;
+        let stored_pages = store.list_pages(existing.id)?;
+        // Pages first recognized without OCR stay empty forever if
+        // reused blindly; re-recognize them when an engine is now
+        // available instead of serving the stale empty texts.
+        let needs_ocr = ocr.is_some()
+            && stored_pages
+                .iter()
+                .any(|page| !page.has_text_layer && page.text.trim().is_empty());
+        if existing.status == "processado" && !needs_ocr {
             let recognized: Vec<RecognizedPage> = stored_pages
                 .iter()
                 .map(|page| RecognizedPage {
                     page_number: page.number,
                     text: page.text.clone(),
-                    confidence: page.confidence,
+                    confidence: page.ocr_confidence,
                     source: page.source.clone(),
+                })
+                .collect();
+            let segment_input: Vec<SegmentPage> = stored_pages
+                .iter()
+                .map(|page| SegmentPage {
+                    number: page.number,
+                    text: page.text.clone(),
+                    text_chars: page.text_chars,
+                    is_blank: page.is_blank,
                 })
                 .collect();
             let classifications: Vec<PageClassification> = stored_pages
@@ -309,7 +322,8 @@ pub async fn prepare_block(
                     scores: std::collections::BTreeMap::new(),
                 })
                 .collect();
-            let (proposals, links) = build_proposals(&recognized, &classifications)?;
+            let (proposals, links) =
+                build_proposals(&segment_input, &recognized, &classifications)?;
             return Ok(PreparedBlock {
                 block_id: existing.id,
                 sha256,
@@ -323,20 +337,29 @@ pub async fn prepare_block(
         store.delete_block(existing.id)?;
     }
 
-    let text_layer_pages = TextLayerOcr.recognize(&original_path, &[]).await?;
+    // Validate/recognize before caching the original, so a corrupt
+    // PDF never leaves an orphaned copy in the originals cache.
+    let text_layer_pages = TextLayerOcr.recognize(pdf_path, &[]).await?;
     if text_layer_pages.is_empty() {
         return Err(CoreError::PdfText("pdf has no pages".to_owned()));
+    }
+    if !original_path.is_file() {
+        fs::copy(pdf_path, &original_path)?;
     }
     let page_count = text_layer_pages.len();
 
     let mut recognized: Vec<RecognizedPage> = Vec::with_capacity(page_count);
+    let mut segment_input: Vec<SegmentPage> = Vec::with_capacity(page_count);
     let mut stored_pages: Vec<StoredPage> = Vec::with_capacity(page_count);
     let mut classifications: Vec<PageClassification> = Vec::with_capacity(page_count);
     for layer_page in &text_layer_pages {
         let number = layer_page.page_number;
+        let has_text_layer = layer_page.confidence > 0.0;
         let images = embedded_page_images(&bytes, number).unwrap_or_default();
-        let image_count = images.len();
-        let page = if layer_page.confidence > 0.0 {
+        // Text-layer pages classify by their text alone (Python keeps
+        // their image_count at 0); only thin pages carry image counts.
+        let image_count = if has_text_layer { 0 } else { images.len() };
+        let mut page = if has_text_layer {
             layer_page.clone()
         } else if let Some(engine) = ocr
             && let Some(image) = images.iter().max_by_key(|bytes| bytes.len())
@@ -346,15 +369,21 @@ pub async fn prepare_block(
                 content_type: "image/jpeg".to_owned(),
             };
             let mut pages = engine.recognize(&original_path, &[scanned]).await?;
-            pages.pop().unwrap_or(RecognizedPage {
+            let mut page = pages.pop().unwrap_or(RecognizedPage {
                 page_number: number,
                 text: String::new(),
                 confidence: 0.0,
                 source: engine.name().to_owned(),
-            })
+            });
+            // Engines number pages within the slice they were given;
+            // the block page number is authoritative here.
+            page.page_number = number;
+            page.source = engine.name().to_owned();
+            page
         } else {
             layer_page.clone()
         };
+        page.page_number = number;
         let text_chars = non_ws_chars(&page.text);
         let is_blank = text_chars == 0 && image_count == 0;
         let mut classification =
@@ -367,12 +396,19 @@ pub async fn prepare_block(
             number,
             doc_type: classification.type_id.clone(),
             confidence: classification.confidence,
-            has_text_layer: layer_page.confidence > 0.0,
+            has_text_layer,
             text_chars,
             image_count,
             is_blank,
             source: page.source.clone(),
+            ocr_confidence: page.confidence,
             text: page.text.clone(),
+        });
+        segment_input.push(SegmentPage {
+            number,
+            text: page.text.clone(),
+            text_chars,
+            is_blank,
         });
         recognized.push(page);
         classifications.push(classification);
@@ -380,7 +416,7 @@ pub async fn prepare_block(
 
     let block_id = store.create_block(&sha256, page_count, "processando")?;
     store.create_pages(block_id, &stored_pages)?;
-    let (proposals, links) = build_proposals(&recognized, &classifications)?;
+    let (proposals, links) = build_proposals(&segment_input, &recognized, &classifications)?;
     store.update_block_status(block_id, "processado")?;
 
     Ok(PreparedBlock {
@@ -409,21 +445,53 @@ pub fn confirm_block(
         .get_convenio(convenio_id)?
         .ok_or_else(|| CoreError::ConvenioNotFound(convenio_id.to_string()))?;
 
+    let stored_pages = store.list_pages(prepared.block_id)?;
+    let page_id_by_number: std::collections::BTreeMap<usize, i64> = stored_pages
+        .iter()
+        .map(|page| (page.number, page.id))
+        .collect();
+
     let mut results = Vec::with_capacity(prepared.proposals.len());
     let mut document_ids = Vec::with_capacity(prepared.proposals.len());
-    for (index, proposal) in prepared.proposals.iter().enumerate() {
+    for proposal in prepared.proposals.iter() {
         // Validate the segment type up front (classify only emits
         // catalog ids, but keep the confirm path total).
         ensure_type_and_convenio(store, &proposal.type_id, convenio_id)?;
+        let page_ids: Vec<i64> = proposal
+            .page_numbers
+            .iter()
+            .map(|number| page_id_by_number.get(number).copied())
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| CoreError::InvalidField {
+                name: "block".to_owned(),
+                reason: "proposal page is not stored for this block".to_owned(),
+            })?;
+        // Idempotent resume: a segment whose first page already maps
+        // to a filed document is returned as-is, never re-filed.
+        if let Some(first_page) = page_ids.first()
+            && let Some(existing_id) = store.document_id_for_page(*first_page)?
+        {
+            let existing =
+                store
+                    .get_document(existing_id)?
+                    .ok_or_else(|| CoreError::InvalidField {
+                        name: "block".to_owned(),
+                        reason: "linked document is missing".to_owned(),
+                    })?;
+            document_ids.push(existing_id);
+            results.push(crate::intake::IntakeResult {
+                document_id: existing.id,
+                file_path: PathBuf::from(existing.file_path),
+                status: existing.status,
+                fields: existing.fields,
+                missing_required: Vec::new(),
+                invalid_fields: Vec::new(),
+                page_count: proposal.page_numbers.len(),
+            });
+            continue;
+        }
         let split_bytes = split_pdf_pages(&prepared.original_path, &proposal.page_numbers)?;
-        let stamp = Utc::now().format("%Y%m%d%H%M%S").to_string();
-        let cache_dir = paths.scans_dir().join(format!(
-            "block{}-{index}-{stamp}-{}",
-            prepared.block_id,
-            std::process::id()
-        ));
-        fs::create_dir_all(&cache_dir)?;
-        let source_path = cache_dir.join("source.pdf");
+        let source_path = crate::intake::new_cache_source_path(paths)?;
         fs::write(&source_path, &split_bytes)?;
         let prepared_scan = PreparedScan {
             convenio_id,
@@ -435,7 +503,18 @@ pub fn confirm_block(
             ocr_name: prepared.engine_name.clone(),
             proposal_confidence: proposal.confidence,
         };
-        let result = confirm_scan(store, &prepared_scan, Vec::new())?;
+        let result = match confirm_scan(store, &prepared_scan, Vec::new()) {
+            Ok(result) => result,
+            Err(error) => {
+                let _ = prepared_scan.discard();
+                return Err(error);
+            }
+        };
+        if let Err(error) = store.add_document_pages(result.document_id, &page_ids) {
+            let _ = prepared_scan.discard();
+            return Err(error);
+        }
+        let _ = prepared_scan.discard();
         document_ids.push(result.document_id);
         results.push(result);
     }
@@ -638,5 +717,146 @@ mod tests {
             pages[0].text
         );
         assert!(split_pdf_pages(&input, &[9]).is_err());
+        assert!(split_pdf_pages(&input, &[2, 2]).is_err());
+    }
+
+    /// Hand-built 2-page PDF: page 1 text layer, page 2 only an
+    /// embedded JPEG image XObject (dummy bytes; lopdf extracts the
+    /// stream without decoding it).
+    fn pdf_with_image_page() -> Vec<u8> {
+        let content1 = "BT /F1 12 Tf 1 0 0 1 72 720 Tm (COMPROVANTE DE PAGAMENTO) Tj ET\n\
+            BT /F1 12 Tf 1 0 0 1 72 706 Tm (DATA DO PAGAMENTO) Tj ET\n\
+            BT /F1 12 Tf 1 0 0 1 72 692 Tm (20/01/2026) Tj ET\n\
+            BT /F1 12 Tf 1 0 0 1 72 678 Tm (VALOR DO DOCUMENTO) Tj ET\n\
+            BT /F1 12 Tf 1 0 0 1 72 664 Tm (990,00) Tj ET\n";
+        let jpeg: &[u8] = b"\xff\xd8\xff\xd9fake-jpeg-payload";
+        let mut objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R \
+              /Resources << /Font << /F1 7 0 R >> >> >>"
+                .to_string()
+                .into_bytes(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R \
+              /Resources << /XObject << /Im1 8 0 R >> >> >>"
+                .to_vec(),
+            format!(
+                "<< /Length {} >>\nstream\n{content1}endstream",
+                content1.len()
+            )
+            .into_bytes(),
+            b"<< /Length 0 >>\nstream\nendstream".to_vec(),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+                .to_vec(),
+        ];
+        let mut image_obj = format!(
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 \
+             /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",
+            jpeg.len()
+        )
+        .into_bytes();
+        image_obj.extend_from_slice(jpeg);
+        image_obj.extend_from_slice(b"\nendstream");
+        objects.push(image_obj);
+
+        let mut pdf = Vec::from(&b"%PDF-1.4\n"[..]);
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+            pdf.extend_from_slice(body);
+            pdf.extend_from_slice(b"\nendobj\n");
+        }
+        let xref_start = pdf.len();
+        let mut xref = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+        for offset in offsets {
+            xref.push_str(&format!("{offset:010} 00000 n \n"));
+        }
+        pdf.extend_from_slice(xref.as_bytes());
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_start}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        pdf
+    }
+
+    struct FakeImageOcr;
+
+    #[async_trait::async_trait]
+    impl OcrEngine for FakeImageOcr {
+        async fn recognize(
+            &self,
+            _pdf_path: &Path,
+            _pages: &[ScannedPage],
+        ) -> Result<Vec<RecognizedPage>> {
+            // Fictitious synthetic OCR output for tests only. Like a
+            // real engine, pages are numbered within the given slice.
+            Ok(vec![RecognizedPage {
+                page_number: 1,
+                text: "MUNICIPIO DE TESTE\nNOTA DE EMPENHO\n100-1/2026\n\
+                       Data de Emissao: 05/01/2026\nCREDOR: FORNECEDOR TESTE LTDA\n\
+                       VALOR DESTE EMPENHO:\n1.000,00"
+                    .to_owned(),
+                confidence: 0.9,
+                source: "fake-ocr".to_owned(),
+            }])
+        }
+
+        fn name(&self) -> &str {
+            "fake-ocr"
+        }
+    }
+
+    #[tokio::test]
+    async fn ocr_pages_keep_their_block_page_numbers() {
+        let (dir, paths, store, convenio_id) = setup();
+        let input = dir.path().join("image-block.pdf");
+        fs::write(&input, pdf_with_image_page()).expect("write pdf");
+
+        let prepared = prepare_block(&paths, &store, Some(&FakeImageOcr), &input)
+            .await
+            .expect("prepare block");
+        assert_eq!(prepared.page_count, 2);
+        let types_pages: Vec<(&str, &Vec<usize>)> = prepared
+            .proposals
+            .iter()
+            .map(|proposal| (proposal.type_id.as_str(), &proposal.page_numbers))
+            .collect();
+        assert_eq!(
+            types_pages,
+            vec![
+                ("comprovante_pagamento", &vec![1]),
+                ("nota_empenho", &vec![2])
+            ]
+        );
+        let numero = prepared.proposals[1]
+            .fields
+            .iter()
+            .find(|field| field.name == "numero")
+            .map(|field| field.value.as_str());
+        assert_eq!(numero, Some("100-1/2026"));
+
+        // Confirming twice must not duplicate documents (resume path).
+        let first = confirm_block(&paths, &store, &prepared, convenio_id, None).expect("confirm");
+        let second =
+            confirm_block(&paths, &store, &prepared, convenio_id, None).expect("confirm again");
+        let first_ids: Vec<i64> = first.iter().map(|result| result.document_id).collect();
+        let second_ids: Vec<i64> = second.iter().map(|result| result.document_id).collect();
+        assert_eq!(first_ids, second_ids);
+    }
+
+    #[test]
+    fn resolve_terminates_on_cyclic_references() {
+        let mut doc = Document::with_version("1.5");
+        let id5 = doc.new_object_id();
+        let id6 = doc.new_object_id();
+        doc.objects.insert(id5, Object::Reference(id6));
+        doc.objects.insert(id6, Object::Reference(id5));
+        let start = Object::Reference(id5);
+        let resolved = resolve(&doc, &start);
+        assert!(matches!(resolved, Object::Reference(_)));
     }
 }

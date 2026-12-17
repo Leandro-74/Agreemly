@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS page (
     image_count INTEGER NOT NULL DEFAULT 0,
     is_blank INTEGER NOT NULL DEFAULT 0,
     source TEXT NOT NULL DEFAULT '',
+    ocr_confidence REAL NOT NULL DEFAULT 0,
     text TEXT NOT NULL DEFAULT '',
     UNIQUE (block_id, number)
 );
@@ -105,6 +106,54 @@ CREATE TABLE IF NOT EXISTS link (
 
 fn now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+/// Current `PRAGMA user_version` (2 = v1 tables + additive block tables).
+const SCHEMA_VERSION: i64 = 2;
+
+fn table_exists(connection: &Connection, table: &str) -> Result<bool> {
+    let count: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        params![table],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+fn column_exists(connection: &Connection, table: &str, column: &str) -> Result<bool> {
+    // Table names are fixed internal constants, never user input.
+    let mut statement = connection.prepare(&format!("PRAGMA table_info({table})"))?;
+    let columns = statement.query_map([], |row| row.get::<_, String>(1))?;
+    let mut found = false;
+    for name in columns {
+        if name? == column {
+            found = true;
+        }
+    }
+    Ok(found)
+}
+
+fn has_incompatible_legacy_schema(connection: &Connection) -> Result<bool> {
+    for (table, column) in [
+        ("convenio", "folder_path"),
+        ("document", "doc_type"),
+        ("document", "file_path"),
+    ] {
+        if table_exists(connection, table)? && !column_exists(connection, table, column)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn ensure_column(connection: &Connection, table: &str, column: &str) -> Result<()> {
+    if !column_exists(connection, table, column)? {
+        connection.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN {column} REAL NOT NULL DEFAULT 0"),
+            [],
+        )?;
+    }
+    Ok(())
 }
 
 /// A registered convenio and its physical folder.
@@ -152,6 +201,8 @@ pub struct StoredPage {
     pub is_blank: bool,
     /// Engine that produced `text` (`text-layer`, `ppocr`, ...).
     pub source: String,
+    /// Recognition confidence of `text` (separate from classification).
+    pub ocr_confidence: f64,
     pub text: String,
 }
 
@@ -184,16 +235,42 @@ impl Store {
         connection.pragma_update(None, "foreign_keys", "ON")?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "NORMAL")?;
+        connection.busy_timeout(std::time::Duration::from_secs(5))?;
         Ok(connection)
     }
 
     /// Creates tables if needed. Idempotent.
+    ///
+    /// Guarded by `PRAGMA user_version`: version 2 is current (v1 plus
+    /// additive block tables). A version-0 database whose tables match
+    /// the legacy Python schema (same default workspace/file names)
+    /// is rejected loudly instead of being silently misread.
     pub fn initialize(&self) -> Result<()> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let connection = self.connect()?;
+        let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version > SCHEMA_VERSION {
+            return Err(crate::CoreError::InvalidField {
+                name: "database".to_owned(),
+                reason: format!(
+                    "database schema version {version} is newer than supported ({SCHEMA_VERSION})"
+                ),
+            });
+        }
+        if version == 0 && has_incompatible_legacy_schema(&connection)? {
+            return Err(crate::CoreError::InvalidField {
+                name: "database".to_owned(),
+                reason:
+                    "existing database uses an incompatible schema (legacy Python workspace?); \
+                         move the old agreemly.db aside or use a different workspace"
+                        .to_owned(),
+            });
+        }
         connection.execute_batch(SCHEMA)?;
+        ensure_column(&connection, "page", "ocr_confidence")?;
+        connection.execute("PRAGMA user_version = 2", [])?;
         Ok(())
     }
 
@@ -206,28 +283,27 @@ impl Store {
         folder_name: &str,
         folder_path: &str,
     ) -> Result<i64> {
-        let connection = self.connect()?;
-        let existing: Option<i64> = connection
-            .query_row(
-                "SELECT id FROM convenio WHERE numero = ?1 AND modalidade = ?2",
-                params![numero, modalidade],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let stamp = now();
-        if let Some(id) = existing {
-            connection.execute(
-                "UPDATE convenio SET entidade = ?1, folder_name = ?2, folder_path = ?3, updated_at = ?4 WHERE id = ?5",
-                params![entidade, folder_name, folder_path, stamp, id],
-            )?;
-            return Ok(id);
+        if !crate::catalog::is_valid_modality(modalidade) {
+            return Err(crate::CoreError::InvalidField {
+                name: "modalidade".to_owned(),
+                reason: format!("unknown modalidade '{modalidade}'"),
+            });
         }
-        connection.execute(
+        let connection = self.connect()?;
+        let stamp = now();
+        let id = connection.query_row(
             "INSERT INTO convenio (numero, modalidade, entidade, folder_name, folder_path, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+             ON CONFLICT(numero, modalidade) DO UPDATE SET
+                 entidade = excluded.entidade,
+                 folder_name = excluded.folder_name,
+                 folder_path = excluded.folder_path,
+                 updated_at = excluded.updated_at
+             RETURNING id",
             params![numero, modalidade, entidade, folder_name, folder_path, stamp],
+            |row| row.get(0),
         )?;
-        Ok(connection.last_insert_rowid())
+        Ok(id)
     }
 
     pub fn list_convenios(&self) -> Result<Vec<Convenio>> {
@@ -293,21 +369,16 @@ impl Store {
 
     pub fn find_or_create_payment(&self, convenio_id: i64, parcela: &str) -> Result<i64> {
         let connection = self.connect()?;
-        let existing: Option<i64> = connection
-            .query_row(
-                "SELECT id FROM payment WHERE convenio_id = ?1 AND parcela = ?2",
-                params![convenio_id, parcela],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(id) = existing {
-            return Ok(id);
-        }
         connection.execute(
-            "INSERT INTO payment (convenio_id, parcela, created_at) VALUES (?1, ?2, ?3)",
+            "INSERT OR IGNORE INTO payment (convenio_id, parcela, created_at) VALUES (?1, ?2, ?3)",
             params![convenio_id, parcela, now()],
         )?;
-        Ok(connection.last_insert_rowid())
+        let id = connection.query_row(
+            "SELECT id FROM payment WHERE convenio_id = ?1 AND parcela = ?2",
+            params![convenio_id, parcela],
+            |row| row.get(0),
+        )?;
+        Ok(id)
     }
 
     /// Stores a document and its fields atomically, plus an audit entry.
@@ -335,9 +406,15 @@ impl Store {
                 params![document_id, field.name, field.value, field.source, field.confidence],
             )?;
         }
+        // Audit detail carries only the file name, never the absolute
+        // path (which embeds local profile and identifier data).
+        let detail = std::path::Path::new(file_path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(file_path);
         transaction.execute(
             "INSERT INTO audit (entity, entity_id, action, detail, created_at) VALUES ('document', ?1, 'saved', ?2, ?3)",
-            params![document_id, file_path, stamp],
+            params![document_id, detail, stamp],
         )?;
         transaction.commit()?;
         Ok(document_id)
@@ -462,8 +539,8 @@ impl Store {
         for page in pages {
             transaction.execute(
                 "INSERT INTO page (block_id, number, doc_type, confidence, has_text_layer, \
-                 text_chars, image_count, is_blank, source, text) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 text_chars, image_count, is_blank, source, ocr_confidence, text) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     block_id,
                     page.number,
@@ -474,6 +551,7 @@ impl Store {
                     page.image_count,
                     page.is_blank,
                     page.source,
+                    page.ocr_confidence,
                     page.text,
                 ],
             )?;
@@ -487,7 +565,8 @@ impl Store {
         let connection = self.connect()?;
         let mut statement = connection.prepare(
             "SELECT id, number, doc_type, confidence, has_text_layer, text_chars, \
-             image_count, is_blank, source, text FROM page WHERE block_id = ?1 ORDER BY number",
+             image_count, is_blank, source, ocr_confidence, text \
+             FROM page WHERE block_id = ?1 ORDER BY number",
         )?;
         let rows = statement.query_map(params![block_id], |row| {
             Ok(StoredPage {
@@ -500,7 +579,8 @@ impl Store {
                 image_count: row.get(6)?,
                 is_blank: row.get(7)?,
                 source: row.get(8)?,
-                text: row.get(9)?,
+                ocr_confidence: row.get(9)?,
+                text: row.get(10)?,
             })
         })?;
         let mut pages = Vec::new();
@@ -508,6 +588,34 @@ impl Store {
             pages.push(row?);
         }
         Ok(pages)
+    }
+
+    /// Links one filed document to its block pages (idempotent resume
+    /// and duplicate-confirm guard rely on these rows).
+    pub fn add_document_pages(&self, document_id: i64, block_page_ids: &[i64]) -> Result<()> {
+        let mut connection = self.connect()?;
+        let transaction = connection.transaction()?;
+        for (index, page_id) in block_page_ids.iter().enumerate() {
+            let position = i64::try_from(index + 1).unwrap_or(i64::MAX);
+            transaction.execute(
+                "INSERT OR IGNORE INTO document_page (document_id, block_page_id, position) \
+                 VALUES (?1, ?2, ?3)",
+                params![document_id, page_id, position],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// The document already filed from one block page, if any.
+    pub fn document_id_for_page(&self, block_page_id: i64) -> Result<Option<i64>> {
+        let connection = self.connect()?;
+        let result = connection.query_row(
+            "SELECT document_id FROM document_page WHERE block_page_id = ?1",
+            params![block_page_id],
+            |row| row.get(0),
+        );
+        Ok(result.optional()?)
     }
 
     /// Persists one deterministic link (ignored when already present).

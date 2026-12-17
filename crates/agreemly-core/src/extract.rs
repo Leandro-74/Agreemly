@@ -25,7 +25,13 @@ use crate::ocr::{FieldInput, RecognizedPage};
 /// labels match regardless of accents (`"Liquidação"` -> `"liquidacao"`).
 pub(crate) fn normalize(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
+    let mut in_blank = false;
     for ch in text.chars() {
+        // Combining diacritical marks (NFD text) are dropped, like
+        // Python's NFKD + combining-char removal.
+        if ('\u{0300}'..='\u{036f}').contains(&ch) {
+            continue;
+        }
         let folded: &[char] = match ch {
             'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' => {
                 &['a']
@@ -46,7 +52,19 @@ pub(crate) fn normalize(text: &str) -> String {
             _ => &[ch],
         };
         for folded_ch in folded {
-            out.extend(folded_ch.to_lowercase());
+            for lowered in folded_ch.to_lowercase() {
+                if lowered == '\n' {
+                    in_blank = false;
+                    out.push('\n');
+                    continue;
+                }
+                let blank = lowered == ' ' || lowered == '\t';
+                if blank && in_blank {
+                    continue;
+                }
+                in_blank = blank;
+                out.push(lowered);
+            }
         }
     }
     out
@@ -502,6 +520,7 @@ fn scan_month_years(text: &str) -> Vec<String> {
     let mut i = 0;
     while i + 6 < chars.len() || i + 7 == chars.len() {
         if is_digit(chars[i])
+            && (i == 0 || !is_digit(chars[i - 1]))
             && take_digits(&chars, i, 2) == 2
             && chars.get(i + 2) == Some(&'/')
             && take_digits(&chars, i + 3, 4) == 4
@@ -785,6 +804,7 @@ enum Kind {
     DigitsToken,
     PlainDigits(usize, usize),
     TextLine,
+    FiscalNumber,
 }
 
 fn kind_find(kind: Kind, norm_candidate: &str, orig_candidate: &str) -> Option<String> {
@@ -819,6 +839,35 @@ fn kind_find(kind: Kind, norm_candidate: &str, orig_candidate: &str) -> Option<S
             let value = clean(orig_candidate);
             (value.len() >= 2).then_some(value)
         }
+        Kind::FiscalNumber => {
+            // Digit run of 1-9 digits introduced by `n`, `no` (the
+            // folded ordinal sign) or `:`, mirroring the Python
+            // `Nota Fiscal ... n[º°]?\s*(\d{1,9})` pattern.
+            let chars: Vec<char> = norm_candidate.chars().collect();
+            let mut i = 0;
+            while i < chars.len() {
+                if is_digit(chars[i]) && (i == 0 || !is_digit(chars[i - 1])) {
+                    let len = take_digits(&chars, i, usize::MAX);
+                    if (1..=9).contains(&len) {
+                        let mut j = i;
+                        while j > 0 && chars[j - 1] == ' ' {
+                            j -= 1;
+                        }
+                        let marked = j > 0
+                            && (chars[j - 1] == 'n'
+                                || chars[j - 1] == ':'
+                                || (chars[j - 1] == 'o' && j > 1 && chars[j - 2] == 'n'));
+                        if marked {
+                            return Some(collect(&chars, i, i + len));
+                        }
+                    }
+                    i += len;
+                } else {
+                    i += 1;
+                }
+            }
+            None
+        }
     }
 }
 
@@ -849,32 +898,36 @@ fn labeled_field(
 ) -> Option<FieldInput> {
     for view in views {
         for (index, norm_line) in view.norm_lines.iter().enumerate() {
-            let Some(label_end) = labels
-                .iter()
-                .filter_map(|label| norm_line.find(label).map(|pos| pos + label.len()))
-                .next()
-            else {
-                continue;
-            };
-            let remainder = &norm_line[label_end..];
-            let same_line_orig = match kind {
-                Kind::TextLine => view.lines[index]
-                    .split_once(':')
-                    .map_or("", |(_, after)| after),
-                Kind::ContractRef => &view.lines[index],
-                _ => remainder,
-            };
-            if let Some(raw) = kind_find(kind, remainder, same_line_orig)
-                && let Some(field) = field_from_raw(name, kind, raw, &view.source, confidence)
-            {
-                return Some(field);
-            }
-            let last = (index + lookahead).min(view.lines.len().saturating_sub(1));
-            for next in index + 1..=last {
-                if let Some(raw) = kind_find(kind, &view.norm_lines[next], &view.lines[next])
+            // Python tries every label on the line before moving on.
+            for label in labels {
+                let Some(pos) = norm_line.find(label) else {
+                    continue;
+                };
+                let label_end = pos + label.len();
+                let remainder = &norm_line[label_end..];
+                // Map the label end back to the original line by char
+                // index (accent folding is char-for-char here), so
+                // text/contract values keep their original casing.
+                let label_end_chars = norm_line[..label_end].chars().count();
+                let orig_remainder: String =
+                    view.lines[index].chars().skip(label_end_chars).collect();
+                let same_line_orig = match kind {
+                    Kind::TextLine | Kind::ContractRef => orig_remainder.as_str(),
+                    _ => remainder,
+                };
+                if let Some(raw) = kind_find(kind, remainder, same_line_orig)
                     && let Some(field) = field_from_raw(name, kind, raw, &view.source, confidence)
                 {
                     return Some(field);
+                }
+                let last = (index + lookahead).min(view.lines.len().saturating_sub(1));
+                for next in index + 1..=last {
+                    if let Some(raw) = kind_find(kind, &view.norm_lines[next], &view.lines[next])
+                        && let Some(field) =
+                            field_from_raw(name, kind, raw, &view.source, confidence)
+                    {
+                        return Some(field);
+                    }
                 }
             }
         }
@@ -937,27 +990,31 @@ fn first_date_field(views: &[PageView], name: &str, confidence: f64) -> Option<F
     None
 }
 
-/// Earliest date anywhere in the pages, as a date field.
+/// Earliest date on the first page that has any date, as a date field
+/// (mirrors Python `_earliest_date`).
 fn earliest_date_field(views: &[PageView], name: &str) -> Option<FieldInput> {
-    let mut best: Option<(String, String)> = None;
     for view in views {
+        let mut best: Option<String> = None;
         for raw in scan_br_dates(&view.norm_text().chars().collect::<Vec<_>>())
             .into_iter()
             .map(|(_, _, raw)| raw)
         {
             if let Some(iso) = br_date_to_iso(&raw)
-                && best.as_ref().is_none_or(|(current, _)| iso < *current)
+                && best.as_ref().is_none_or(|current| iso < *current)
             {
-                best = Some((iso, view.source.clone()));
+                best = Some(iso);
             }
         }
+        if let Some(iso) = best {
+            return Some(FieldInput {
+                name: name.to_owned(),
+                value: iso,
+                source: view.source.clone(),
+                confidence: 0.85,
+            });
+        }
     }
-    best.map(|(iso, source)| FieldInput {
-        name: name.to_owned(),
-        value: iso,
-        source,
-        confidence: 0.85,
-    })
+    None
 }
 
 fn all_cnpjs(views: &[PageView]) -> Vec<String> {
@@ -989,7 +1046,8 @@ fn title_window(view: &PageView, title: &str, max_lines: usize) -> Option<String
     for (index, norm_line) in view.norm_lines.iter().enumerate() {
         if let Some(pos) = norm_line.find(title) {
             let mut window_lines = vec![norm_line[pos + title.len()..].to_owned()];
-            let last = (index + max_lines).min(view.norm_lines.len().saturating_sub(1));
+            let last =
+                (index + max_lines.saturating_sub(1)).min(view.norm_lines.len().saturating_sub(1));
             window_lines.extend(view.norm_lines[index + 1..=last].iter().cloned());
             return Some(window_lines.join("\n"));
         }
@@ -1160,16 +1218,19 @@ fn extract_nota_liquidacao(views: &[PageView]) -> Vec<FieldInput> {
             if !norm_line.contains("documentos fiscais") {
                 continue;
             }
-            for inner in index + 1..view.lines.len() {
-                if view.norm_lines[inner].contains("retencao") {
-                    break;
-                }
-                let candidate = view.lines[inner].trim();
-                if !candidate.is_empty()
-                    && candidate.len() <= 9
+            // Blank lines inside the block are ignored before pairing
+            // a bare number line with the following date line.
+            let block_lines: Vec<(&String, &String)> = view.lines[index + 1..]
+                .iter()
+                .zip(view.norm_lines[index + 1..].iter())
+                .take_while(|(_, norm)| !norm.contains("retencao"))
+                .filter(|(orig, _)| !orig.trim().is_empty())
+                .collect();
+            for pair in block_lines.windows(2) {
+                let candidate = pair[0].0.trim();
+                if candidate.len() <= 9
                     && candidate.chars().all(|ch| ch.is_ascii_digit())
-                    && inner + 1 < view.lines.len()
-                    && kind_find(Kind::Date, &view.norm_lines[inner + 1], "").is_some()
+                    && kind_find(Kind::Date, pair[1].1, "").is_some()
                 {
                     append(
                         &mut fields,
@@ -1467,7 +1528,7 @@ fn extract_nde(views: &[PageView]) -> Vec<FieldInput> {
     );
     append(
         &mut fields,
-        labeled_field(views, "data", &["data emissao"], Kind::Date, 0, 0.9),
+        labeled_field(views, "data", &["data emissao"], Kind::Date, 2, 0.9),
     );
     append(
         &mut fields,
@@ -1476,7 +1537,7 @@ fn extract_nde(views: &[PageView]) -> Vec<FieldInput> {
             "data_vencimento",
             &["data vencto"],
             Kind::Date,
-            0,
+            2,
             0.9,
         ),
     );
@@ -1513,6 +1574,28 @@ fn extract_nde(views: &[PageView]) -> Vec<FieldInput> {
     append(
         &mut fields,
         labeled_field(views, "credor", &["credor"], Kind::TextLine, 2, 0.8),
+    );
+    append(
+        &mut fields,
+        labeled_field(
+            views,
+            "documento_fiscal_numero",
+            &["nota fiscal"],
+            Kind::FiscalNumber,
+            0,
+            0.8,
+        ),
+    );
+    append(
+        &mut fields,
+        labeled_field(
+            views,
+            "destinacao",
+            &["destin. recursos"],
+            Kind::TextLine,
+            0,
+            0.8,
+        ),
     );
     if let Some(first) = views.first() {
         let text = first.norm_text();
@@ -1662,7 +1745,7 @@ fn extract_relatorio_medicao(views: &[PageView]) -> Vec<FieldInput> {
                     &mut fields,
                     text_field(
                         "periodo",
-                        &format!("{} a {}", pair[0].2, pair[1].2),
+                        &format!("de {} a {}", pair[0].2, pair[1].2),
                         &view.source,
                         0.8,
                     ),
@@ -1691,6 +1774,17 @@ fn extract_contrato(views: &[PageView]) -> Vec<FieldInput> {
             "numero",
             &["contrato administrativo"],
             Kind::SlashYear,
+            2,
+            0.9,
+        ),
+    );
+    append(
+        &mut fields,
+        labeled_field(
+            views,
+            "numero",
+            &["contrato no", "contrato n"],
+            Kind::ContractRef,
             2,
             0.9,
         ),
@@ -1867,6 +1961,17 @@ fn extract_solicitacao(views: &[PageView]) -> Vec<FieldInput> {
         &mut fields,
         labeled_field(views, "valor", &["valor"], Kind::Currency, 1, 0.9),
     );
+    append(
+        &mut fields,
+        labeled_field(
+            views,
+            "fornecedor",
+            &["fornecedor", "nome"],
+            Kind::TextLine,
+            2,
+            0.8,
+        ),
+    );
     append(&mut fields, last_cnpj_field(views, "cnpj", 0.8));
     fields
 }
@@ -1879,24 +1984,29 @@ fn extract_licitacao(views: &[PageView]) -> Vec<FieldInput> {
             break;
         }
     }
+    // Earliest modality mention in the text wins (Python search
+    // semantics), reported in its canonical accented form.
     for view in views {
         let text = view.norm_text();
-        for modality in [
-            "Pregao",
-            "Concorrencia",
-            "Dispensa",
-            "Convite",
-            "Tomada de Precos",
+        let mut best: Option<(usize, &'static str)> = None;
+        for (needle, canonical) in [
+            ("pregao", "Pregão"),
+            ("concorrencia", "Concorrência"),
+            ("dispensa", "Dispensa"),
+            ("convite", "Convite"),
+            ("tomada de precos", "Tomada de Preços"),
         ] {
-            if text.contains(&normalize(modality)) {
-                append(
-                    &mut fields,
-                    text_field("modalidade", modality, &view.source, 0.8),
-                );
-                break;
+            if let Some(pos) = text.find(needle)
+                && best.is_none_or(|(best_pos, _)| pos < best_pos)
+            {
+                best = Some((pos, canonical));
             }
         }
-        if fields.iter().any(|field| field.name == "modalidade") {
+        if let Some((_, canonical)) = best {
+            append(
+                &mut fields,
+                text_field("modalidade", canonical, &view.source, 0.8),
+            );
             break;
         }
     }
@@ -1905,20 +2015,17 @@ fn extract_licitacao(views: &[PageView]) -> Vec<FieldInput> {
 }
 
 fn extract_generic(views: &[PageView]) -> Vec<FieldInput> {
-    let mut fields = Vec::new();
-    append(
-        &mut fields,
-        labeled_field(views, "numero", &["numero", "no"], Kind::SlashYear, 3, 0.8),
-    );
-    append(&mut fields, last_cnpj_field(views, "cnpj", 0.8));
-    fields
+    // Python parity: types without a dedicated extractor (fotos,
+    // art_crt, plano_trabalho, outro) propose nothing; operator
+    // values still merge on top in the intake flow.
+    let _ = views;
+    Vec::new()
 }
 
 /// Proposes fields for one document from its recognized page texts.
 ///
-/// Unknown type ids (not in the catalog) yield no proposals; catalog
-/// types without a dedicated extractor fall back to a labeled document
-/// number and CNPJ.
+/// Unknown type ids (not in the catalog) and catalog types without a
+/// dedicated extractor yield no proposals.
 #[must_use]
 pub fn extract_fields(doc_type_id: &str, pages: &[RecognizedPage]) -> Vec<FieldInput> {
     if pages.is_empty() || get_type(doc_type_id).is_none() {
@@ -2026,6 +2133,8 @@ mod tests {
         );
         assert!(scan_currencies("99999999999999999999,00").is_empty());
         assert_eq!(normalize("Liquidação É"), "liquidacao e");
+        // Collapsed blanks and combining marks (NFD text) fold the same.
+        assert_eq!(normalize("VALOR  LI\u{0301}QUIDO"), "valor liquido");
     }
 
     #[test]
@@ -2073,12 +2182,16 @@ mod tests {
 
         let nde = format!(
             "Data Emissao: 15/01/2026\nN. / ANO:\n10/2026\nValor Nota:\n10,00\n\
-             Credor: MUNICIPIO DE TESTE\nCPF/CNPJ: {municipality}"
+             Credor: MUNICIPIO DE TESTE\nCPF/CNPJ: {municipality}\n\
+             Retencao referente a Nota Fiscal de Prestacao de Servico n 55\n\
+             Destin. Recursos: FUNDO TESTE"
         );
         let fields = extract_fields("nota_despesa_extra", &[page(&nde)]);
         assert_eq!(value(&fields, "numero"), Some("10/2026"));
         assert_eq!(value(&fields, "data"), Some("2026-01-15"));
         assert_eq!(value(&fields, "valor"), Some("10.00"));
+        assert_eq!(value(&fields, "documento_fiscal_numero"), Some("55"));
+        assert_eq!(value(&fields, "destinacao"), Some("FUNDO TESTE"));
 
         let receipt = format!(
             "COMPROVANTE DE PAGAMENTO\nBanco do Brasil\nDATA DO PAGAMENTO\n20/01/2026\n\
@@ -2115,6 +2228,16 @@ mod tests {
         assert_eq!(value(&fields, "numero"), Some("000000055"));
         assert_eq!(value(&fields, "data_emissao"), Some("2026-01-15"));
         assert_eq!(value(&fields, "valor_total"), Some("1000.00"));
+    }
+
+    #[test]
+    fn contrato_numero_com_no() {
+        let text = "CONTRATO Nº 12/2026\nData: 01/01/2026\nValor Total: 5.000,00\n\
+            Contratante: MUNICIPIO DE TESTE";
+        let fields = extract_fields("contrato", &[page(text)]);
+        assert_eq!(value(&fields, "numero"), Some("12/2026"));
+        assert_eq!(value(&fields, "data"), Some("2026-01-01"));
+        assert_eq!(value(&fields, "valor"), Some("5000.00"));
     }
 
     #[test]
