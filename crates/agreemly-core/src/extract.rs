@@ -74,7 +74,7 @@ pub(crate) fn parse_brl(raw: &str) -> Option<String> {
         .filter(|ch| ch.is_ascii_digit() || matches!(ch, ',' | '.' | '-'))
         .collect();
     let negative = filtered.starts_with('-');
-    let body = filtered.trim_start_matches('-');
+    let body = filtered.replace('-', "");
     if body.is_empty() || !body.chars().any(|ch| ch.is_ascii_digit()) {
         return None;
     }
@@ -91,23 +91,32 @@ pub(crate) fn parse_brl(raw: &str) -> Option<String> {
         Some((int, frac)) => (int, frac),
         None => (normalized.as_str(), ""),
     };
-    if int_part.is_empty() || !int_part.chars().all(|ch| ch.is_ascii_digit()) {
+    if !int_part.chars().all(|ch| ch.is_ascii_digit()) {
         return None;
     }
     if !frac_part.chars().all(|ch| ch.is_ascii_digit()) {
         return None;
     }
-    let mut units: i128 = int_part.parse().ok()?;
+    let mut units: i128 = if int_part.is_empty() {
+        0
+    } else {
+        int_part.parse().ok()?
+    };
     let mut frac_digits: Vec<u32> = frac_part.chars().filter_map(|ch| ch.to_digit(10)).collect();
     while frac_digits.len() < 2 {
         frac_digits.push(0);
     }
     let mut frac = i128::from(frac_digits[0] * 10 + frac_digits[1]);
-    if frac_digits.len() > 2 && frac_digits[2] >= 5 {
-        frac += 1;
+    // Round half to even, mirroring Python Decimal quantize.
+    if frac_digits.len() > 2 {
+        let third = frac_digits[2];
+        let tail_nonzero = frac_digits[3..].iter().any(|digit| *digit > 0);
+        if third > 5 || (third == 5 && (tail_nonzero || frac % 2 == 1)) {
+            frac += 1;
+        }
     }
     if frac == 100 {
-        units += 1;
+        units = units.checked_add(1)?;
         frac = 0;
     }
     let sign = if negative && (units > 0 || frac > 0) {
@@ -120,7 +129,7 @@ pub(crate) fn parse_brl(raw: &str) -> Option<String> {
 
 /// Parses the first BR or ISO date in `raw` into ISO format
 /// (`"05/01/2026"` -> `"2026-01-05"`), like Python `parse_date_from_text`.
-fn parse_date_iso(raw: &str) -> Option<String> {
+pub(crate) fn parse_date_iso(raw: &str) -> Option<String> {
     let chars: Vec<char> = raw.chars().collect();
     let mut best: Option<(usize, String)> = None;
     for (start, _end, token) in scan_br_dates(&chars) {
@@ -259,6 +268,21 @@ fn scan_currencies(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut i = 0;
     while i < chars.len() {
+        // Optional leading minus is part of the token (Python parity):
+        // `-1.234,56` is a negative amount, never `+1234.56`.
+        let signed = chars[i] == '-'
+            && i + 1 < chars.len()
+            && is_digit(chars[i + 1])
+            && (i == 0 || !(is_digit(chars[i - 1]) || matches!(chars[i - 1], '.' | ',' | '-')));
+        if signed {
+            if let Some(end) = currency_end(&chars, i + 1) {
+                found.push(collect(&chars, i, end));
+                i = end;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
         if !is_digit(chars[i])
             || (i > 0 && (is_digit(chars[i - 1]) || matches!(chars[i - 1], '.' | ',')))
         {
@@ -285,6 +309,12 @@ fn currency_end(chars: &[char], start: usize) -> Option<usize> {
         && (i + 4 >= chars.len() || !is_digit(chars[i + 4]))
     {
         i += 4;
+    }
+    // Cap the integer part so absurd OCR/user digit runs can never
+    // overflow amount arithmetic downstream.
+    let int_digits = chars[start..i].iter().filter(|ch| is_digit(**ch)).count();
+    if int_digits == 0 || int_digits > 12 {
+        return None;
     }
     if i >= chars.len() || chars[i] != ',' {
         return None;
@@ -1984,6 +2014,17 @@ mod tests {
         );
         assert_eq!(parse_date_iso("2026-01-05").as_deref(), Some("2026-01-05"));
         assert_eq!(parse_date_iso("31/02/2026"), None);
+        // Rounding is half-to-even (Python Decimal parity); the sign
+        // is preserved; currency tokens may carry a leading minus.
+        assert_eq!(parse_brl("1,225").as_deref(), Some("1.22"));
+        assert_eq!(parse_brl("1,235").as_deref(), Some("1.24"));
+        assert_eq!(parse_brl("-1.234,56").as_deref(), Some("-1234.56"));
+        assert_eq!(parse_brl(".5").as_deref(), Some("5.00"));
+        assert_eq!(
+            scan_currencies("VALOR: -1.234,56"),
+            vec!["-1.234,56".to_owned()]
+        );
+        assert!(scan_currencies("99999999999999999999,00").is_empty());
         assert_eq!(normalize("Liquidação É"), "liquidacao e");
     }
 

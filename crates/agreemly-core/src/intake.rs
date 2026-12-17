@@ -12,7 +12,7 @@ use chrono::Utc;
 
 use crate::catalog::{DocumentType, get_type};
 pub use crate::extract::cnpj_is_valid;
-use crate::extract::{extract_fields, nfe_key_is_valid, parse_brl};
+use crate::extract::{extract_fields, nfe_key_is_valid, parse_brl, parse_date_iso};
 use crate::filing::{document_dir, document_file_name, ensure_convenio_tree, unique_path};
 use crate::ocr::{FieldInput, OcrEngine};
 use crate::paths::Paths;
@@ -263,19 +263,30 @@ pub async fn save_pdf_document(
     confirm_scan(store, &prepared, Vec::new())
 }
 
-fn amount_cents(fields: &[FieldInput], name: &str) -> Option<i128> {
+pub(crate) fn amount_cents(fields: &[FieldInput], name: &str) -> Option<i128> {
     let raw = fields
         .iter()
         .find(|field| field.name == name)
         .map(|field| field.value.as_str())?;
     let normalized = parse_brl(raw)?;
-    let (units, frac) = normalized.split_once('.')?;
-    Some(units.parse::<i128>().ok()? * 100 + frac.parse::<i128>().ok()?)
+    let (sign, body) = match normalized.strip_prefix('-') {
+        Some(rest) => (-1_i128, rest),
+        None => (1_i128, normalized.as_str()),
+    };
+    let (units, frac) = body.split_once('.')?;
+    let cents = units
+        .parse::<i128>()
+        .ok()?
+        .checked_mul(100)?
+        .checked_add(frac.parse::<i128>().ok()?)?;
+    Some(sign * cents)
 }
 
 /// Deterministic field validations shared by scan/PDF/block intake:
 /// CNPJ check digits (every `cnpj*` field), NFe access-key check
-/// digits, and liquidation arithmetic (net = gross − retained > 0).
+/// digits, liquidation arithmetic (net = gross - retained > 0),
+/// date/currency shape (real dates, non-negative amounts), and a
+/// minimum-confidence gate for non-operator fields.
 /// Returns the offending field names, deduplicated.
 pub(crate) fn invalid_fields(fields: &[FieldInput]) -> Vec<String> {
     let mut invalid: Vec<String> = Vec::new();
@@ -313,7 +324,56 @@ pub(crate) fn invalid_fields(fields: &[FieldInput]) -> Vec<String> {
     if net.is_some_and(|net| net <= 0) {
         push("valor_liquido", &mut invalid);
     }
+    // Date/currency shape validation (Python `validate_document`
+    // parity): date fields must parse to a real calendar date in
+    // 1900..=2200 (BR input formats are accepted, matching operator
+    // entry); currency fields must parse and be >= 0.
+    for name in ["data", "data_emissao", "data_vencimento", "data_abertura"] {
+        if let Some(field) = fields.iter().find(|field| field.name == name)
+            && !date_value_valid(&field.value)
+        {
+            push(name, &mut invalid);
+        }
+    }
+    for name in [
+        "valor",
+        "valor_liquido",
+        "valor_liquidado",
+        "valor_retido",
+        "valor_total",
+        "valor_empenho",
+        "retencao_inss",
+        "retencao_irrf",
+        "retencao_iss",
+    ] {
+        if fields.iter().any(|field| field.name == name)
+            && !amount_cents(fields, name).is_some_and(|cents| cents >= 0)
+        {
+            push(name, &mut invalid);
+        }
+    }
+    // Unparseable extractor fallbacks carry confidence 0.4; a
+    // non-operator field that weak must never auto-approve.
+    for field in fields {
+        if field.source != "user" && field.confidence < 0.7 {
+            push(&field.name, &mut invalid);
+        }
+    }
     invalid
+}
+
+fn date_value_valid(value: &str) -> bool {
+    let Some(iso) = parse_date_iso(value) else {
+        return false;
+    };
+    let Some(year) = iso
+        .split('-')
+        .next()
+        .and_then(|part| part.parse::<i32>().ok())
+    else {
+        return false;
+    };
+    (1900..=2200).contains(&year)
 }
 
 /// Files and catalogs a prepared scan with the operator's reviewed values.
@@ -785,6 +845,43 @@ mod tests {
         assert_eq!(result.status, STATUS_REVIEW);
         assert!(result.missing_required.is_empty());
         assert!(result.invalid_fields.is_empty());
+    }
+
+    #[tokio::test]
+    async fn invalid_date_and_negative_currency_go_to_review() {
+        let (_dir, paths, store, convenio_id) = setup();
+        let scanner = FakeScanner {
+            pages: vec![ScannedPage {
+                bytes: minimal_jpeg(100, 140, 1),
+                content_type: "image/jpeg".to_owned(),
+            }],
+        };
+        let result = scan_and_save(
+            &paths,
+            &store,
+            &scanner,
+            &FakeOcr,
+            request(
+                convenio_id,
+                vec![
+                    FieldInput::user("data", "31/02/2099"),
+                    FieldInput::user("valor", "-10,00"),
+                ],
+            ),
+        )
+        .await
+        .expect("intake");
+        assert_eq!(result.status, STATUS_REVIEW);
+        assert!(
+            result.invalid_fields.iter().any(|name| name == "data"),
+            "{:?}",
+            result.invalid_fields
+        );
+        assert!(
+            result.invalid_fields.iter().any(|name| name == "valor"),
+            "{:?}",
+            result.invalid_fields
+        );
     }
 
     #[test]

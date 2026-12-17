@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::extract::parse_brl;
+use crate::intake::amount_cents;
 use crate::ocr::FieldInput;
 
 /// One typed identifier of a document, normalized for matching.
@@ -72,15 +72,6 @@ fn digits_only(value: &str) -> String {
 }
 
 /// Parses a normalized currency field value to cents for comparison.
-fn amount_cents(fields: &[FieldInput], name: &str) -> Option<i128> {
-    let raw = field_value(fields, name)?;
-    let normalized = parse_brl(raw)?;
-    let (units, frac) = normalized.split_once('.')?;
-    let units: i128 = units.parse().ok()?;
-    let frac: i128 = frac.parse().ok()?;
-    Some(units * 100 + frac)
-}
-
 /// Builds the typed identifiers of one document proposal.
 #[must_use]
 pub fn build_identifiers(type_id: &str, fields: &[FieldInput]) -> Vec<IdentifierValue> {
@@ -196,7 +187,9 @@ fn shared(
 }
 
 fn amount_any(fields: &[FieldInput], names: &[&str]) -> Option<i128> {
-    names.iter().find_map(|name| amount_cents(fields, name))
+    names
+        .iter()
+        .find_map(|name| amount_cents(fields, name).filter(|cents| *cents != 0))
 }
 
 /// Proposes deterministic links between document proposals.
