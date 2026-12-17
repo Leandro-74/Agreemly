@@ -259,7 +259,7 @@ impl Store {
                 ),
             });
         }
-        if version < SCHEMA_VERSION && has_incompatible_legacy_schema(&connection)? {
+        if version <= SCHEMA_VERSION && has_incompatible_legacy_schema(&connection)? {
             return Err(crate::CoreError::InvalidField {
                 name: "database".to_owned(),
                 reason:
@@ -774,5 +774,23 @@ mod tests {
                 .id,
             convenio_id
         );
+    }
+
+    #[test]
+    fn legacy_python_schema_at_version2_is_rejected() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("agreemly.db");
+        {
+            let connection = Connection::open(&path).expect("open legacy db");
+            connection
+                .execute_batch(
+                    "CREATE TABLE convenio (id INTEGER PRIMARY KEY, numero TEXT, modalidade TEXT); \
+                     CREATE TABLE document (id INTEGER PRIMARY KEY, block_id INTEGER, type TEXT, status TEXT); \
+                     PRAGMA user_version = 2;",
+                )
+                .expect("legacy schema");
+        }
+        let store = Store::new(&path);
+        assert!(store.initialize().is_err());
     }
 }

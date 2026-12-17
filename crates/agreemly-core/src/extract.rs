@@ -98,6 +98,8 @@ fn clean(raw: &str) -> String {
 
 /// Parses a Brazilian currency value into a normalized decimal string
 /// (`"1.234,56"` -> `"1234.56"`), mirroring the Python `parse_brl`.
+/// Divergence: only one leading sign is accepted; internal hyphens
+/// are rejected instead of stripped (stricter than Python).
 pub(crate) fn parse_brl(raw: &str) -> Option<String> {
     let filtered: String = raw
         .chars()
@@ -879,13 +881,24 @@ fn kind_find(kind: Kind, norm_candidate: &str, orig_candidate: &str) -> Option<S
                         }
                         let prev_ok = j > 0
                             && (chars[j - 1] == 'n'
-                                || chars[j - 1] == '°'
+                                || (chars[j - 1] == '°' && j > 1 && chars[j - 2] == 'n')
                                 || (chars[j - 1] == 'o' && j > 1 && chars[j - 2] == 'n'));
                         let colon_ok = j > 0 && chars[j - 1] == ':';
-                        // A colon-introduced 1-2 digit run followed by
-                        // `/` is a date, not a document number.
-                        let colon_is_date =
-                            colon_ok && len <= 2 && chars.get(i + len) == Some(&'/');
+                        // A colon-introduced run that starts a date
+                        // (BR or ISO, spaces ignored) is not a number.
+                        let colon_is_date = colon_ok && {
+                            let compact: Vec<char> = chars[i..]
+                                .iter()
+                                .filter(|ch| !ch.is_whitespace())
+                                .copied()
+                                .collect();
+                            scan_br_dates(&compact)
+                                .first()
+                                .is_some_and(|(start, _, _)| *start == 0)
+                                || scan_iso_dates(&compact)
+                                    .iter()
+                                    .any(|(start, _)| *start == 0)
+                        };
                         if prev_ok || (colon_ok && !colon_is_date) {
                             return Some(collect(&chars, i, i + len));
                         }

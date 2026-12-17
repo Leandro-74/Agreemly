@@ -24,8 +24,8 @@ use crate::catalog::get_type;
 use crate::classify::{PageClassification, classify_page};
 use crate::extract::{extract_fields, nfe_key_digits};
 use crate::intake::{
-    AUTO_APPROVE_MIN_CONFIDENCE, PreparedScan, confirm_scan, ensure_type_and_convenio,
-    invalid_fields,
+    AUTO_APPROVE_MIN_CONFIDENCE, PreparedScan, STATUS_REVIEW, confirm_scan,
+    ensure_type_and_convenio, invalid_fields,
 };
 use crate::link::{LinkDocument, LinkProposal, build_links};
 use crate::ocr::{FieldInput, OcrEngine, RecognizedPage, TextLayerOcr};
@@ -61,6 +61,24 @@ pub struct PreparedBlock {
     pub links: Vec<LinkProposal>,
     /// Engines that produced the page texts, joined by `+`.
     pub engine_name: String,
+}
+
+/// Copies the source PDF into the originals cache atomically
+/// (temp sibling + rename), so a failed copy never leaves a truncated
+/// original that later prepares would mistake for the real file.
+fn copy_original(pdf_path: &Path, original_path: &Path) -> Result<()> {
+    if original_path.is_file() {
+        return Ok(());
+    }
+    let tmp_path = original_path.with_extension("tmp");
+    let copied = fs::copy(pdf_path, &tmp_path).and_then(|_| fs::rename(&tmp_path, original_path));
+    match copied {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let _ = fs::remove_file(&tmp_path);
+            Err(error.into())
+        }
+    }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -313,9 +331,7 @@ pub async fn prepare_block(
                 })
             });
         if existing.status == "processado" && !needs_ocr {
-            if !original_path.is_file() {
-                fs::copy(pdf_path, &original_path)?;
-            }
+            copy_original(pdf_path, &original_path)?;
             let recognized: Vec<RecognizedPage> = stored_pages
                 .iter()
                 .map(|page| RecognizedPage {
@@ -364,9 +380,7 @@ pub async fn prepare_block(
     if text_layer_pages.is_empty() {
         return Err(CoreError::PdfText("pdf has no pages".to_owned()));
     }
-    if !original_path.is_file() {
-        fs::copy(pdf_path, &original_path)?;
-    }
+    copy_original(pdf_path, &original_path)?;
     let page_count = text_layer_pages.len();
 
     let mut recognized: Vec<RecognizedPage> = Vec::with_capacity(page_count);
@@ -518,11 +532,20 @@ pub fn confirm_block(
                 .map(|name| (*name).to_owned())
                 .collect();
             let resumed_invalid = invalid_fields(&existing.fields);
+            // Recomputed metadata wins over the stored status: a
+            // document filed under older validation rules must not
+            // report `aprovado` alongside fresh findings.
+            let status =
+                if doc_type.beta || !missing_required.is_empty() || !resumed_invalid.is_empty() {
+                    STATUS_REVIEW.to_owned()
+                } else {
+                    existing.status.clone()
+                };
             document_ids.push(existing_id);
             results.push(crate::intake::IntakeResult {
                 document_id: existing.id,
                 file_path: PathBuf::from(existing.file_path),
-                status: existing.status,
+                status,
                 fields: existing.fields,
                 missing_required,
                 invalid_fields: resumed_invalid,

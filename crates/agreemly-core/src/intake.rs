@@ -178,6 +178,7 @@ pub async fn prepare_scan(
 
     let source_path = new_cache_source_path(paths)?;
     if let Err(error) = fs::write(&source_path, &pdf_bytes) {
+        let _ = fs::remove_file(&source_path);
         if let Some(dir) = source_path.parent() {
             let _ = fs::remove_dir(dir);
         }

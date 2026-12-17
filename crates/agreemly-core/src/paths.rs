@@ -38,12 +38,12 @@ impl Paths {
     ) -> Result<Self> {
         let workspace = match workspace_override.or_else(|| env_root("AGREEMLY_WORKSPACE")) {
             Some(path) => absolutize(path)?,
-            None => documents_dir()?.join("Agreemly"),
+            None => absolutize(documents_dir()?.join("Agreemly"))?,
         };
         let convenios_root = match convenios_override.or_else(|| env_root("AGREEMLY_CONVENIOS_DIR"))
         {
             Some(path) => absolutize(path)?,
-            None => documents_dir()?.join("Convênios"),
+            None => absolutize(documents_dir()?.join("Convênios"))?,
         };
         Ok(Self {
             workspace,
@@ -295,6 +295,30 @@ mod tests {
     fn wrongly_typed_config_value_is_an_error() {
         let (_dir, paths) = paths_with_config(Some("[scanner]\ndpi = \"300\"\n"));
         assert!(paths.load_scanner_config().is_err());
+    }
+
+    #[test]
+    fn resolve_prefers_flag_then_env_per_root() {
+        // SAFETY: this single test mutates these two variables and
+        // removes them before asserting; no other test in this binary
+        // reads AGREEMLY_WORKSPACE/AGREEMLY_CONVENIOS_DIR (all other
+        // tests use explicit with_roots temp paths).
+        unsafe {
+            env::set_var("AGREEMLY_WORKSPACE", "env-ws");
+            env::set_var("AGREEMLY_CONVENIOS_DIR", "env-conv");
+        }
+        let resolved = Paths::resolve(Some(PathBuf::from("flag-ws")), None).expect("resolve");
+        unsafe {
+            env::remove_var("AGREEMLY_WORKSPACE");
+            env::remove_var("AGREEMLY_CONVENIOS_DIR");
+        }
+        assert!(resolved.workspace.ends_with("flag-ws"), "{resolved:?}");
+        assert!(resolved.workspace.is_absolute(), "{resolved:?}");
+        assert!(
+            resolved.convenios_root.ends_with("env-conv"),
+            "{resolved:?}"
+        );
+        assert!(resolved.convenios_root.is_absolute(), "{resolved:?}");
     }
 
     #[test]
