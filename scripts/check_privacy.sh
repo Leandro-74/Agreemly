@@ -44,6 +44,12 @@ for rel in "${files[@]}"; do
         continue
     fi
 
+    # The project logo (and its icon derivative) are the single
+    # deliberately tracked images.
+    if [ "$rel" = "assets/logo.png" ] || [ "$rel" = "assets/agreemly.ico" ]; then
+        continue
+    fi
+
     # Secrets files must never be tracked (only .env.example may, and
     # it is content-scanned below like any other text file). Matched
     # on the basename so nested env files are caught too.

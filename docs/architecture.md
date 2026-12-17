@@ -1,6 +1,6 @@
 # Architecture
 
-Agreemly (Rust, `beta` branch) is split into a headless core, a command line and a terminal interface. The core owns all document logic and does not depend on the UI or CLI crates. The interface and the CLI call the same core services.
+Agreemly (Rust) is split into a headless core, a command line and a terminal interface. The core owns all document logic and does not depend on the UI or CLI crates. The interface and the CLI call the same core services.
 
 ## Layers
 

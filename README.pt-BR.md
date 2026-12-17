@@ -5,16 +5,20 @@
 </p>
 
 <p align="center">
+  <img src="assets/logo.png" alt="Logo do Agreemly" width="160">
+</p>
+
+<p align="center">
   <a href="README.md">English</a> | <a href="README.pt-BR.md">Português</a>
 </p>
 
 > ⚠️ Em desenvolvimento. Não use a saída para prestação de contas oficial sem revisão humana.
 
-> **Reescrita em Rust (branch `beta`):** esta branch é uma reimplementação em Rust (biblioteca core, CLI e interface de terminal) que usa diretamente as crates de escaneamento do StepBrother, cria a árvore padrão de pastas do convênio em `Documentos/Convênios` e arquiva documentos escaneados por tipo com os dados confirmados pelo usuário. A interface ratatui (`agreemly tui`) executa o fluxo de entrada de forma interativa, com uma etapa de revisão em que o usuário confirma ou edita os valores propostos antes de salvar. O antigo aplicativo Python foi removido desta branch e permanece na `main` até a beta ser validada e mergeada. Veja a [issue #1](https://github.com/Leandro-74/Agreemly/issues/1) e `docs/STATUS.md`.
+> **Reescrita em Rust:** o Agreemly é implementado em Rust (biblioteca core, CLI e interface de terminal) usando diretamente as crates de escaneamento do StepBrother, criando a árvore padrão de pastas do convênio em `Documentos/Convênios` e arquivando documentos por tipo com os dados confirmados pelo usuário. A interface ratatui (`agreemly tui`) executa o fluxo de entrada de forma interativa, com uma etapa de revisão em que o usuário confirma ou edita os valores propostos antes de salvar. O antigo aplicativo Python foi substituído por esta reescrita quando a branch beta foi mergeada na `main` (veja a [issue #1](https://github.com/Leandro-74/Agreemly/issues/1) e `docs/STATUS.md`).
 
 ## Sobre
 
-O Agreemly organiza documentos de convênios públicos brasileiros na máquina local. Na branch beta em Rust, a entrada é um documento por vez: você cria um convênio (a árvore padrão de pastas é criada para você), escolhe um tipo de documento, escaneia o documento no alimentador ADF ou no vidro, confirma ou edita os valores propostos, e o software arquiva o PDF na árvore do convênio e o cataloga em um banco SQLite local com a proveniência completa dos campos.
+O Agreemly organiza documentos de convênios públicos brasileiros na máquina local. A entrada cobre um documento por vez (além de blocos de pagamento via `block ingest`): você cria um convênio (a árvore padrão de pastas é criada para você), escolhe um tipo de documento, escaneia o documento no alimentador ADF ou no vidro, confirma ou edita os valores propostos, e o software arquiva o PDF na árvore do convênio e o cataloga em um banco SQLite local com a proveniência completa dos campos.
 
 A ferramenta foi pensada para o fluxo de contabilidade municipal brasileiro, incluindo transferências especiais, emendas impositivas, convênios simplificados e transferências fundo a fundo. Tudo roda na máquina local. Nenhum documento é enviado para um servidor; o escaneamento fala apenas com o scanner na rede local (eSCL/AirScan).
 
@@ -45,7 +49,7 @@ cargo build --release
 cargo run -p agreemly-cli -- doctor
 ```
 
-A compilação gera os binários `agreemly` e `agreemly-tui` em `target/release/`. Copie-os para uma pasta local e execute diretamente; não é preciso permissão de administrador. Ainda não há instalador na branch beta.
+A compilação gera os binários `agreemly` e `agreemly-tui` em `target/release/`. Copie-os para uma pasta local e execute diretamente; não é preciso permissão de administrador. Ainda não há instalador.
 
 ## Uso
 
@@ -120,7 +124,7 @@ agreemly/
 - A incorporação de blocos é CLI-first (`block ingest`), ainda sem fila interativa de revisão; o arquivamento aplica as propostas diretamente. Páginas de PDF apenas-imagem só são reconhecidas por OCR a partir das imagens embutidas e apenas com a feature `ocr` configurada.
 - O OCR de páginas digitalizadas exige a feature opcional `ocr` na compilação e os arquivos locais do modelo (veja acima). Sem nenhum `[ocr] model_dir` configurado, as digitalizações dependem da entrada do usuário; uma configuração de OCR inutilizável gera erro em vez de fallback silencioso. PDFs digitais propõem campos a partir da camada de texto (`scan add --pdf`).
 - O escaneamento exige um scanner eSCL/AirScan na mesma rede local (ou uma URL de dispositivo configurada). TWAIN/WIA/SANE não são suportados.
-- Ainda não há instalador ou pacote portátil na branch beta; compile os binários com o Cargo.
+- Ainda não há instalador ou pacote portátil; compile os binários com o Cargo.
 
 ## Privacidade
 

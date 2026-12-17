@@ -8,12 +8,12 @@ All notable changes to this project are documented here, following
 
 ### Added
 
-- Rust rewrite started on the `beta` branch (issue #1): core catalog, SQLite
-  store and convenio folder filing; scanning intake linked to the
-  StepBrother eSCL crates (ADF and flatbed); `doctor`, `types`,
+- Rust rewrite developed on the `beta` branch and merged into `main`
+  (issue #1), replacing the former Python application: core catalog,
+  SQLite store and convenio folder filing; scanning intake linked to
+  the StepBrother eSCL crates (ADF and flatbed); `doctor`, `types`,
   `convenio add/list` and `scan add` CLI commands; Rust CI checks
-  (fmt, clippy, test) on Linux and Windows. The Python application on
-  `main` is unchanged until the beta is validated.
+  (fmt, clippy, test) on Linux and Windows.
 - Ratatui terminal interface (`agreemly tui`, also shipped as the
   `agreemly-tui` binary): convenio selection/creation, per-type document
   form, background scanning via the StepBrother crates, a review step

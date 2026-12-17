@@ -5,16 +5,20 @@
 </p>
 
 <p align="center">
+  <img src="assets/logo.png" alt="Agreemly logo" width="160">
+</p>
+
+<p align="center">
   <a href="README.md">English</a> | <a href="README.pt-BR.md">Português</a>
 </p>
 
 > ⚠️ Early development. Do not use the output for official accountability without human review.
 
-> **Rust rewrite (beta branch):** this branch is a Rust reimplementation (core library, CLI and terminal interface) that links the StepBrother scanning crates directly, creates the standard convenio folder tree under `Documents/Convênios`, and files scanned documents by type with operator-confirmed fields. The ratatui interface (`agreemly tui`) runs the intake flow interactively, with a review step in which the operator confirms or edits the proposed fields before saving. The former Python application was removed from this branch and remains on `main` until the beta is validated and merged. See [issue #1](https://github.com/Leandro-74/Agreemly/issues/1) and `docs/STATUS.md`.
+> **Rust rewrite:** Agreemly is implemented in Rust (core library, CLI and terminal interface) linking the StepBrother scanning crates directly, creating the standard convenio folder tree under `Documents/Convênios`, and filing documents by type with operator-confirmed fields. The ratatui interface (`agreemly tui`) runs the intake flow interactively, with a review step in which the operator confirms or edits the proposed fields before saving. The former Python application was replaced by this rewrite when the beta branch merged into `main` (see [issue #1](https://github.com/Leandro-74/Agreemly/issues/1) and `docs/STATUS.md`).
 
 ## About
 
-Agreemly organizes documents from Brazilian public agreements (convênios) on the local machine. On the Rust beta branch the intake is one document at a time: you create a convenio (its standard folder tree is created for you), pick a document type, scan the document on an ADF feeder or flatbed scanner, confirm or edit the proposed fields, and the software files the PDF into the convenio tree and catalogs it in a local SQLite database with full field provenance.
+Agreemly organizes documents from Brazilian public agreements (convênios) on the local machine. The intake covers one document at a time (plus payment blocks via `block ingest`): you create a convenio (its standard folder tree is created for you), pick a document type, scan the document on an ADF feeder or flatbed scanner, confirm or edit the proposed fields, and the software files the PDF into the convenio tree and catalogs it in a local SQLite database with full field provenance.
 
 The tool is designed for Brazilian municipal accounting workflows, including transferências especiais, emendas impositivas, convênios simplificados and fundo a fundo transfers. Everything runs locally. Documents are never uploaded to a server; scanning talks only to the scanner on the LAN (eSCL/AirScan).
 
@@ -45,7 +49,7 @@ cargo build --release
 cargo run -p agreemly-cli -- doctor
 ```
 
-The build produces `agreemly` and `agreemly-tui` binaries under `target/release/`. Copy them to a local folder and run them directly; no administrator rights are required. There is no installer bundle yet on the beta branch.
+The build produces `agreemly` and `agreemly-tui` binaries under `target/release/`. Copy them to a local folder and run them directly; no administrator rights are required. There is no installer bundle yet.
 
 ## Usage
 
@@ -120,7 +124,7 @@ agreemly/
 - Block ingestion is CLI-first (`block ingest`) without an interactive review queue yet; filing applies the proposed fields directly. Scanned-image PDF pages are OCRed only from embedded images and only with the `ocr` feature configured.
 - Scanned-page OCR needs the optional `ocr` build feature plus local model files (see above). With no `[ocr] model_dir` configured, scanned pages rely on operator input; a configured-but-unusable OCR setup errors instead of falling back silently. Born-digital PDFs propose fields from their text layer (`scan add --pdf`).
 - Scanning requires an eSCL/AirScan scanner on the same LAN (or a configured device URL). TWAIN/WIA/SANE are not supported.
-- No installer or portable bundle yet on the beta branch; build the binaries with Cargo.
+- No installer or portable bundle yet; build the binaries with Cargo.
 
 ## Privacy
 
