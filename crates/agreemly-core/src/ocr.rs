@@ -59,6 +59,11 @@ pub trait OcrEngine: Send + Sync {
     /// from a scanner; it is empty when only `pdf_path` (an existing
     /// PDF file) is available, in which case implementations may read
     /// the PDF directly.
+    ///
+    /// Implementations may perform CPU-heavy synchronous work (PDF
+    /// parsing, ONNX inference); callers must invoke them from a
+    /// blocking context (dedicated worker thread or `spawn_blocking`),
+    /// never from a latency-sensitive async task.
     async fn recognize(
         &self,
         pdf_path: &Path,
@@ -108,8 +113,20 @@ impl OcrEngine for TextLayerOcr {
         pdf_path: &Path,
         _pages: &[ScannedPage],
     ) -> Result<Vec<RecognizedPage>> {
-        let texts = pdf_extract::extract_text_by_pages(pdf_path)
-            .map_err(|error| CoreError::PdfText(error.to_string()))?;
+        // pdf-extract can panic on malformed page/content objects;
+        // containment turns that into a loud PdfText error instead of
+        // aborting the CLI or killing the TUI worker thread.
+        let texts = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pdf_extract::extract_text_by_pages(pdf_path)
+        })) {
+            Ok(Ok(texts)) => texts,
+            Ok(Err(error)) => return Err(CoreError::PdfText(error.to_string())),
+            Err(_) => {
+                return Err(CoreError::PdfText(
+                    "malformed PDF (text extraction failed)".to_owned(),
+                ));
+            }
+        };
         Ok(texts
             .into_iter()
             .enumerate()
@@ -183,9 +200,35 @@ fn ocr_quality(text: &str, confidence: f64) -> f64 {
     normalized.chars().count() as f64 * (0.5 + confidence) + hits as f64 * 400.0
 }
 
+/// Pixel/side caps for OCR input images: far above a 600-DPI A4 page,
+/// far below anything that could exhaust memory via clones/rotations.
 #[cfg(feature = "ocr")]
-fn decode_rgb(bytes: &[u8]) -> Option<image::RgbImage> {
-    oar_ocr::utils::image::load_image_from_memory(bytes).ok()
+const MAX_OCR_PIXELS: u64 = 50_000_000;
+#[cfg(feature = "ocr")]
+const MAX_OCR_SIDE: u32 = 20_000;
+
+#[cfg(feature = "ocr")]
+fn decode_rgb(bytes: &[u8]) -> Result<image::RgbImage> {
+    use std::io::Cursor;
+    // Header-only dimension probe first (a second reader decodes
+    // below), so oversized images are rejected before allocation.
+    let (width, height) = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|error| CoreError::Ocr(format!("invalid image: {error}")))?
+        .into_dimensions()
+        .map_err(|error| CoreError::Ocr(format!("invalid image dimensions: {error}")))?;
+    let pixels = u64::from(width) * u64::from(height);
+    if width > MAX_OCR_SIDE || height > MAX_OCR_SIDE || pixels > MAX_OCR_PIXELS {
+        return Err(CoreError::Ocr(format!(
+            "image {width}x{height} exceeds OCR size limits"
+        )));
+    }
+    let decoded = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|error| CoreError::Ocr(format!("invalid image: {error}")))?
+        .decode()
+        .map_err(|error| CoreError::Ocr(format!("invalid image: {error}")))?;
+    Ok(decoded.to_rgb8())
 }
 
 #[cfg(feature = "ocr")]
@@ -238,14 +281,22 @@ impl PpOcrEngine {
         Ok(Self { engine })
     }
 
-    fn predict_text(&self, img: &image::RgbImage) -> (String, f64) {
-        let Ok(rows) = self.engine.predict_with_rows(vec![img.clone()]) else {
-            return (String::new(), 0.0);
-        };
+    fn predict_text(&self, img: &image::RgbImage) -> Result<(String, f64)> {
+        // Inference errors are loud (configured-but-broken OCR must
+        // never masquerade as blank pages); only a genuine
+        // zero-region result is Ok(empty).
+        let rows = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.engine.predict_with_rows(vec![img.clone()])
+        }))
+        .map_err(|_| CoreError::Ocr("OCR inference panicked".to_owned()))?
+        .map_err(|error| CoreError::Ocr(error.to_string()))?;
         let Some(first) = rows.first() else {
-            return (String::new(), 0.0);
+            return Ok((String::new(), 0.0));
         };
-        let text = first.page.text_by_rows(&first.row_ids).unwrap_or_default();
+        let text = first
+            .page
+            .text_by_rows(&first.row_ids)
+            .map_err(|error| CoreError::Ocr(error.to_string()))?;
         let mut sum = 0.0_f64;
         let mut count = 0_u32;
         for region in first.page.recognized_text_regions() {
@@ -259,24 +310,22 @@ impl PpOcrEngine {
         } else {
             0.0
         };
-        (text, confidence)
+        Ok((text, confidence))
     }
 
-    fn recognize_bytes(&self, bytes: &[u8]) -> (String, f64) {
-        let Some(base) = decode_rgb(bytes) else {
-            return (String::new(), 0.0);
-        };
-        let mut best = self.predict_text(&base);
+    fn recognize_bytes(&self, bytes: &[u8]) -> Result<(String, f64)> {
+        let base = decode_rgb(bytes)?;
+        let mut best = self.predict_text(&base)?;
         let good_enough = best.1 >= 0.94 && best.0.trim().chars().count() >= 80;
         if !good_enough {
             for angle in [90, 270, 180] {
-                let candidate = self.predict_text(&rotate_rgb(&base, angle));
+                let candidate = self.predict_text(&rotate_rgb(&base, angle))?;
                 if ocr_quality(&candidate.0, candidate.1) > ocr_quality(&best.0, best.1) {
                     best = candidate;
                 }
             }
         }
-        best
+        Ok(best)
     }
 }
 
@@ -288,19 +337,17 @@ impl OcrEngine for PpOcrEngine {
         _pdf_path: &Path,
         pages: &[ScannedPage],
     ) -> Result<Vec<RecognizedPage>> {
-        Ok(pages
-            .iter()
-            .enumerate()
-            .map(|(index, page)| {
-                let (text, confidence) = self.recognize_bytes(&page.bytes);
-                RecognizedPage {
-                    page_number: index + 1,
-                    text,
-                    confidence,
-                    source: "ppocr".to_owned(),
-                }
-            })
-            .collect())
+        let mut recognized = Vec::with_capacity(pages.len());
+        for (index, page) in pages.iter().enumerate() {
+            let (text, confidence) = self.recognize_bytes(&page.bytes)?;
+            recognized.push(RecognizedPage {
+                page_number: index + 1,
+                text,
+                confidence,
+                source: "ppocr".to_owned(),
+            });
+        }
+        Ok(recognized)
     }
 
     fn name(&self) -> &str {
@@ -462,6 +509,63 @@ mod tests {
         assert!(matches!(error, CoreError::PdfText(_)), "{error:?}");
     }
 
+    #[tokio::test]
+    async fn malformed_pdf_is_error_not_panic() {
+        use lopdf::{Document, Object, dictionary};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("malformed.pdf");
+        let mut doc = Document::with_version("1.5");
+        let catalog_id = doc.new_object_id();
+        let pages_id = doc.new_object_id();
+        let page_id = doc.new_object_id();
+        let font_id = doc.new_object_id();
+        let content_id = doc.new_object_id();
+        doc.objects.insert(
+            catalog_id,
+            Object::Dictionary(
+                dictionary! {"Type" => "Catalog", "Pages" => Object::Reference(pages_id)},
+            ),
+        );
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(
+                dictionary! {"Type" => "Pages", "Kids" => vec![Object::Reference(page_id)], "Count" => 1},
+            ),
+        );
+        // Deliberately malformed: no MediaBox, and a content stream
+        // whose operators lack their operands.
+        doc.objects.insert(
+            page_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Page",
+                "Parent" => Object::Reference(pages_id),
+                "Contents" => Object::Reference(content_id),
+                "Resources" => dictionary! {"Font" => dictionary! {"F1" => Object::Reference(font_id)}},
+            }),
+        );
+        doc.objects.insert(
+            content_id,
+            Object::Stream(lopdf::Stream::new(
+                dictionary! {},
+                b"BT /F1 Tf (x) Tj ET".to_vec(),
+            )),
+        );
+        doc.objects.insert(
+            font_id,
+            Object::Dictionary(
+                dictionary! {"Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica"},
+            ),
+        );
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+        let mut file = std::fs::File::create(&path).expect("create pdf");
+        doc.save_to(&mut file).expect("save pdf");
+        let error = TextLayerOcr
+            .recognize(&path, &[])
+            .await
+            .expect_err("malformed pdf must be an error, not a panic");
+        assert!(matches!(error, CoreError::PdfText(_)), "{error:?}");
+    }
+
     #[cfg(feature = "ocr")]
     #[test]
     fn ocr_quality_rewards_long_keyword_text() {
@@ -482,7 +586,7 @@ mod tests {
     #[cfg(feature = "ocr")]
     #[test]
     fn decode_rgb_rejects_non_image_bytes() {
-        assert!(decode_rgb(b"not an image").is_none());
+        assert!(decode_rgb(b"not an image").is_err());
     }
 
     /// Dev-only smoke test: needs local models (`AGREEMLY_TEST_OCR_MODELS`)
